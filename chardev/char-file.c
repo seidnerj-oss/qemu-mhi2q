@@ -32,6 +32,76 @@
 #include "chardev/char-win.h"
 #else
 #include "chardev/char-fd.h"
+#include "chardev/char-io.h"
+#include "qemu/timer.h"
+
+/*
+ * MHI2_CHR_FILE_LINEBUF=1: buffer file output and write it a line
+ * at a time instead of one write() per byte, which a byte-at-a-time UART
+ * otherwise costs under the BQL. A partial line is
+ * written after FLUSH_MS, and everything left at close.
+ */
+#define FLUSH_MS 50
+#define FLUSH_AT 4096
+
+typedef struct {
+    FDChardev parent;
+    GByteArray *pend;
+    QEMUTimer *flush;
+} FileChardev;
+
+DECLARE_INSTANCE_CHECKER(FileChardev, FILE_CHARDEV, TYPE_CHARDEV_FILE)
+
+/* Called with chr_write_lock held. */
+static void file_chr_flush_locked(FileChardev *f)
+{
+    FDChardev *fd = &f->parent;
+
+    if (f->pend->len && fd->ioc_out) {
+        io_channel_send(fd->ioc_out, f->pend->data, f->pend->len);
+    }
+    g_byte_array_set_size(f->pend, 0);
+}
+
+static void file_chr_flush_timer(void *opaque)
+{
+    FileChardev *f = opaque;
+    Chardev *chr = CHARDEV(f);
+
+    qemu_mutex_lock(&chr->chr_write_lock);
+    file_chr_flush_locked(f);
+    qemu_mutex_unlock(&chr->chr_write_lock);
+}
+
+static int file_chr_write(Chardev *chr, const uint8_t *buf, int len)
+{
+    FileChardev *f = FILE_CHARDEV(chr);
+
+    if (!f->pend) {
+        FDChardev *fd = &f->parent;
+
+        return fd->ioc_out ? io_channel_send(fd->ioc_out, buf, len) : -1;
+    }
+    g_byte_array_append(f->pend, buf, len);
+    if (memchr(buf, '\n', len) || f->pend->len >= FLUSH_AT) {
+        timer_del(f->flush);
+        file_chr_flush_locked(f);
+    } else if (!timer_pending(f->flush)) {
+        timer_mod(f->flush, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + FLUSH_MS);
+    }
+    return len;
+}
+
+static void file_chr_finalize(Object *obj)
+{
+    FileChardev *f = FILE_CHARDEV(obj);
+
+    if (f->pend) {
+        file_chr_flush_locked(f);
+        timer_free(f->flush);
+        g_byte_array_free(f->pend, true);
+    }
+}
 #endif
 
 static bool file_chr_open(Chardev *chr, ChardevBackend *backend, Error **errp)
@@ -96,6 +166,13 @@ static bool file_chr_open(Chardev *chr, ChardevBackend *backend, Error **errp)
         }
         return false;
     }
+
+    if (g_strcmp0(getenv("MHI2_CHR_FILE_LINEBUF"), "1") == 0) {
+        FileChardev *f = FILE_CHARDEV(chr);
+
+        f->pend = g_byte_array_new();
+        f->flush = timer_new_ms(QEMU_CLOCK_REALTIME, file_chr_flush_timer, f);
+    }
 #endif
 
     qemu_chr_be_event(chr, CHR_EVENT_OPENED);
@@ -135,6 +212,9 @@ static void char_file_class_init(ObjectClass *oc, const void *data)
 
     cc->chr_parse = file_chr_parse;
     cc->chr_open = file_chr_open;
+#ifndef _WIN32
+    cc->chr_write = file_chr_write;
+#endif
 }
 
 static const TypeInfo char_file_type_info = {
@@ -145,6 +225,10 @@ static const TypeInfo char_file_type_info = {
     .parent = TYPE_CHARDEV_FD,
 #endif
     .class_init = char_file_class_init,
+#ifndef _WIN32
+    .instance_size = sizeof(FileChardev),
+    .instance_finalize = file_chr_finalize,
+#endif
 };
 
 static void register_types(void)

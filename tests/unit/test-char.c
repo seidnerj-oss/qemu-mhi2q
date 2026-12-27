@@ -1750,6 +1750,74 @@ static void char_file_test(void)
     char_file_test_internal(NULL, NULL);
 }
 
+#ifndef _WIN32
+static char *file_now(const char *path)
+{
+    char *contents = NULL;
+
+    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+    return contents;
+}
+
+/*
+ * MHI2_CHR_FILE_LINEBUF=1: output reaches the file a line at a time, a
+ * partial line after the flush timer, and the rest at close.
+ */
+static void char_file_linebuf_test(void)
+{
+    g_autofree char *tmp_path = g_dir_make_tmp("qemu-test-char.XXXXXX", NULL);
+    g_autofree char *out = g_build_filename(tmp_path, "out", NULL);
+    ChardevFile file = { .out = out };
+    ChardevBackend backend = { .type = CHARDEV_BACKEND_KIND_FILE,
+                               .u.file.data = &file };
+    Chardev *chr;
+    char *now;
+    int64_t deadline;
+
+    g_setenv("MHI2_CHR_FILE_LINEBUF", "1", true);
+    chr = qemu_chardev_new(NULL, TYPE_CHARDEV_FILE, &backend, NULL,
+                           &error_abort);
+    g_unsetenv("MHI2_CHR_FILE_LINEBUF");
+
+    g_assert_cmpint(qemu_chr_write_all(chr, (uint8_t *)"abc", 3), ==, 3);
+    now = file_now(out);
+    g_assert_cmpstr(now, ==, "");
+    g_free(now);
+
+    g_assert_cmpint(qemu_chr_write_all(chr, (uint8_t *)"def\n", 4), ==, 4);
+    now = file_now(out);
+    g_assert_cmpstr(now, ==, "abcdef\n");
+    g_free(now);
+
+    g_assert_cmpint(qemu_chr_write_all(chr, (uint8_t *)"xy", 2), ==, 2);
+    now = file_now(out);
+    g_assert_cmpstr(now, ==, "abcdef\n");
+    g_free(now);
+
+    /* The partial line follows within the flush period. */
+    deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+    for (;;) {
+        main_loop_wait(false);
+        now = file_now(out);
+        if (!strcmp(now, "abcdef\nxy") || g_get_monotonic_time() > deadline) {
+            break;
+        }
+        g_free(now);
+    }
+    g_assert_cmpstr(now, ==, "abcdef\nxy");
+    g_free(now);
+
+    g_assert_cmpint(qemu_chr_write_all(chr, (uint8_t *)"z", 1), ==, 1);
+    object_unparent(OBJECT(chr));
+    now = file_now(out);
+    g_assert_cmpstr(now, ==, "abcdef\nxyz");
+    g_free(now);
+
+    g_unlink(out);
+    g_rmdir(tmp_path);
+}
+#endif
+
 static void char_null_test(void)
 {
     Error *err = NULL;
@@ -1916,6 +1984,9 @@ int main(int argc, char **argv)
     g_test_add_func("/char/pipe", char_pipe_test);
 #endif
     g_test_add_func("/char/file", char_file_test);
+#ifndef _WIN32
+    g_test_add_func("/char/file-linebuf", char_file_linebuf_test);
+#endif
 #ifndef _WIN32
     g_test_add_func("/char/file-fifo", char_file_fifo_test);
 #endif
