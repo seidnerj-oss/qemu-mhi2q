@@ -125,7 +125,20 @@ which places the geometry and samples the texture but only guesses colors.
 
 **MOST network controller and audio DAC.** The I2C control interfaces of the
 OS81118 and the TLV320DAC3100 are modeled, so their drivers start. There is no
-MOST network and no sound.
+MOST network and no sound. [most-inic.md](most-inic.md) describes the
+OS81118 model.
+
+## Test tools
+
+In `tools/au491`; each file's header has its usage. All but the last need
+Pillow.
+
+- `qmp_shots.py` takes screendumps at given times of a run.
+- `needles.py` measures the needle angles in them, and `motion_sheet.py`
+  makes a contact sheet and a table of a whole run.
+- `frame_regress.py` compares screendumps with your own reference pictures.
+- `vcsnap.py` boots once, saves a snapshot and restores it in seconds, for
+  work that does not need the pictures.
 
 ## Known limits
 
@@ -157,8 +170,8 @@ arm64), but the firmware has not been booted there.
 No firmware is needed:
 
 - `tests/qtest/mhi2-au491-test.c`, in QEMU's qtest suite.
-- `python3 -m pytest tools/au491`: media preparation, link stand-in, shader
-  decoder. With `SHADER_DUMP_DIR` set to a directory with dumped shaders, the
+- `python3 -m pytest tools/au491`: media preparation, link stand-in, test
+  tools, shader decoder. With `SHADER_DUMP_DIR` set to a directory with dumped shaders, the
   decoder is also checked against Mesa.
 - `python3 -m unittest tools/mhi2/glforward/tests/test_shim_upload.py`: the
   guest shim against the host renderer.
