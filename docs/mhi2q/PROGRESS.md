@@ -273,21 +273,6 @@ the firmware drivers and boot scripts.
    mifs, eifs or the IFS2 startup image, and the startup's
    `optstr`/`drvr_dll` hwinfo helpers have no callers.
 
-## Bench captures to verify later
-
-The emulator does not wait on these: every value they would give is
-derived from the firmware above and marked UNVERIFIED where it is a guess.
-From a running unit over telnet (read-only):
-
-- `pidin syspage=hwinfo`, `=asinfo`, `=cpuinfo`, `=qtime`, `=callout` and
-  `pidin irqs`: interrupt vectors per device, RAM layout, timer source.
-- `cat /proc/boot/*` listing and `fdisk`/`ls /dev/emmc*` output: real
-  partition names, order and sizes.
-- `dd` of the `CDT`, `startup_config` and `cust_info` partitions to the SD
-  card: their formats.
-- Early boot log from the ser1 UART pads (needs the unit opened; only if
-  that happens anyway): shows whether startup prints there on hardware.
-
 ## Next step
 
 Follow `/etc/boot/boot.sh` and the services from `/mnt/app` toward the

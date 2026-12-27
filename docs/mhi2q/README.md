@@ -52,8 +52,7 @@ Firmware is not included and never will be. You need:
 Nothing has to be captured from a real unit. Values the emulator cannot
 learn from the package (some interrupt numbers, RAM size, the real eMMC
 partition table) are filled in from the firmware and public sources and
-marked UNVERIFIED; PROGRESS.md lists the bench captures that would confirm
-them.
+marked UNVERIFIED; the open questions in PROGRESS.md list them.
 
 ## Tested firmware
 
