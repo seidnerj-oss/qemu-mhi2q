@@ -48,6 +48,15 @@ SCRIPT = 'proc/boot/start_qcore.sh'
 TEST_CLIENT = ('echo "gltest: starting"\n'
                'LD_PRELOAD=/sbin/mkqnx6fs /bin/uname\n'
                'echo "gltest: exit status $?"\n')
+# The /dev/i2c2 link keeps the display manager's capture module off the
+# rear-camera bus. When CameraDeviceOpen fails there (no ADV7282 at 0x20),
+# CService::Initialize returns before CreateServiceManagers, the constructor
+# never cleared those pointers, and Uninitialize -> ReleaseServiceManagers
+# frees heap garbage (SIGSEGV in about half such boots). The link waits for
+# /dev/i2c2 alone: an earlier 5 s wait for /dev/i2c_service sometimes timed
+# out and skipped it. start_display starts the display manager only after
+# bridgechip_server returns. Every command set must fit the comment header of
+# start_qcore.sh (HEADER_BYTES in test_inject_gl_test.py).
 DISPLAY_STACK = """export LD_LIBRARY_PATH=/glbridge:$LD_LIBRARY_PATH GLBRIDGE_W=1440 GLBRIDGE_H=542
 # OOC registers /dev/ooc/startup but never answers it, and start_display
 # reads it in the foreground right after "screen &": link a file over it
@@ -59,8 +68,8 @@ bridgechip_server()
     # i2c2 is the rear-camera bus (only the display manager's capture module
     # uses it). No ADV7282 answers there, and the camera library crashes in
     # its failure path: make the open fail, as without i2c_service.
-    waitfor /dev/i2c_service 5 && waitfor /dev/i2c2 10 &&
-        ln -sfP /glbridge/no-camera /dev/i2c2 && echo "glbridge: bypass /dev/i2c2"
+    waitfor /dev/i2c2 60 && ln -sfP /glbridge/no-camera /dev/i2c2 &&
+        echo "glbridge: bypass /dev/i2c2" || echo "glbridge: no /dev/i2c2 bypass"
     # EMULATOR ONLY: /var/splash.canim (persist, not mounted) is a one-frame
     # placeholder until coding copies the car's splash: link a real one.
     (waitfor /eso/hmi/splashscreen/A4_NavigationPlus.canim 120 &&
