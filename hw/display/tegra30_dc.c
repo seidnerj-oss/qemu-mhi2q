@@ -48,6 +48,7 @@ enum {
 
 /* DC_WIN_WIN_OPTIONS. */
 #define WIN_ENABLE          (1u << 30)
+#define WIN_V_DIRECTION     (1u << 2)   /* scan lines bottom-up */
 
 /* DC_WIN_SIZE / DC_DISP_DISP_ACTIVE field layout. */
 #define SIZE_H_SHIFT        0
@@ -130,8 +131,10 @@ static pixman_format_code_t tegra30_dc_active_fb(Tegra30DCState *s,
                                                  hwaddr *addr,
                                                  uint32_t *width,
                                                  uint32_t *height,
-                                                 uint32_t *stride)
+                                                 uint32_t *stride,
+                                                 bool *vflip)
 {
+    *vflip = false;
     for (int w = 0; w < TEGRA30_DC_NUM_WINDOWS; w++) {
         Tegra30DCWindow *win = &s->win[w];
         pixman_format_code_t fmt;
@@ -163,6 +166,7 @@ static pixman_format_code_t tegra30_dc_active_fb(Tegra30DCState *s,
         *width = ww;
         *height = wh;
         *stride = ws;
+        *vflip = win->win_options & WIN_V_DIRECTION;
         return fmt;
     }
 
@@ -206,6 +210,63 @@ static void tegra30_dc_blank(Tegra30DCState *s, uint32_t width, uint32_t height)
     s->last_format = 0;
 }
 
+/* True when the MC translates this controller's window addresses. */
+static bool tegra30_dc_smmu(Tegra30DCState *s, hwaddr iova)
+{
+    hwaddr pa;
+
+    return s->mc && (!tegra30_mc_translate(s->mc, s->smmu_group, iova, &pa) ||
+                     pa != iova);
+}
+
+/*
+ * Copy the framebuffer into a QEMU-owned surface. With the SMMU on, each
+ * 4 KiB page is translated (the IOVA range need not be physically
+ * contiguous). With V_DIRECTION the window is scanned bottom-up, so the
+ * last line in memory is the top of the screen; CWM buffers rendered by GL
+ * are stored that way.
+ */
+static void tegra30_dc_copy(Tegra30DCState *s, pixman_format_code_t format,
+                            uint32_t iova, uint32_t width, uint32_t height,
+                            uint32_t stride, bool smmu, bool vflip)
+{
+    DisplaySurface *surface = qemu_console_surface(s->con);
+    uint32_t linesize = width * (PIXMAN_FORMAT_BPP(format) / 8);
+    uint8_t *dst;
+
+    if (!surface || !surface_is_allocated(surface) ||
+        surface_width(surface) != width ||
+        surface_height(surface) != height ||
+        surface_format(surface) != format) {
+        surface = qemu_create_displaysurface_pixman(
+            pixman_image_create_bits(format, width, height, NULL, linesize));
+        qemu_console_set_surface(s->con, surface);
+    }
+    dst = surface_data(surface);
+    for (uint32_t y = 0; y < height; y++) {
+        uint8_t *row = dst + (size_t)y * surface_stride(surface);
+        uint32_t line = vflip ? height - 1 - y : y;
+        uint32_t done = 0;
+
+        while (done < linesize) {
+            uint32_t va = iova + line * stride + done;
+            uint32_t chunk = MIN(linesize - done, 4096 - (va & 4095));
+            hwaddr pa = va;
+
+            if ((smmu && !tegra30_mc_translate(s->mc, s->smmu_group, va,
+                                               &pa)) ||
+                address_space_read(&address_space_memory, pa,
+                                   MEMTXATTRS_UNSPECIFIED, row + done,
+                                   chunk) != MEMTX_OK) {
+                memset(row + done, 0, chunk);
+            }
+            done += chunk;
+        }
+    }
+    s->surface_valid = false;
+    qemu_console_update_full(s->con);
+}
+
 static bool tegra30_dc_update_display(void *opaque)
 {
     Tegra30DCState *s = opaque;
@@ -213,12 +274,18 @@ static bool tegra30_dc_update_display(void *opaque)
     hwaddr addr, mapsize, size, linesize;
     uint32_t width, height, stride;
     DisplaySurface *surface;
+    bool smmu, vflip;
     void *data;
 
-    format = tegra30_dc_active_fb(s, &addr, &width, &height, &stride);
+    format = tegra30_dc_active_fb(s, &addr, &width, &height, &stride, &vflip);
     if (format == 0) {
         /* No usable framebuffer yet; show a blank panel. */
         tegra30_dc_blank(s, width, height);
+        return true;
+    }
+    smmu = tegra30_dc_smmu(s, addr);
+    if (smmu || vflip) {
+        tegra30_dc_copy(s, format, addr, width, height, stride, smmu, vflip);
         return true;
     }
 
@@ -318,9 +385,17 @@ static void tegra30_dc_frame(void *opaque)
 {
     Tegra30DCState *s = opaque;
     if (s->regs[0x32] & 0x60) {
+        uint32_t due[32];
+
+        /*
+         * An increment can wake a host1x channel that writes this DC and
+         * queues the next frame-done increment; that one is for the next
+         * frame, so drain only what was pending when this frame ended.
+         */
+        memcpy(due, s->pending_sync, sizeof(due));
+        memset(s->pending_sync, 0, sizeof(s->pending_sync));
         for (unsigned id = 0; id < 32; id++) {
-            while (s->pending_sync[id]) {
-                s->pending_sync[id]--;
+            while (due[id]--) {
                 tegra30_host1x_increment(s->host1x, id);
             }
         }
@@ -380,11 +455,33 @@ static void tegra30_dc_write(void *opaque, hwaddr offset,
         }
         break;
     }
-    case 0x32:
+    case 0x32: /* DISPLAY_COMMAND */
         if (value & 0x60) {
-            timer_mod(s->frame_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 16666667);
+            /*
+             * Start the frame clock only when the display starts. Guests
+             * rewrite DISPLAY_COMMAND while running; re-arming on each write
+             * would push frame end (and its syncpoint increments) out.
+             */
+            if (!timer_pending(s->frame_timer)) {
+                timer_mod(s->frame_timer,
+                          qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 16666667);
+            }
         } else {
+            uint32_t due[32];
+
             timer_del(s->frame_timer);
+            /*
+             * No frame end comes while stopped, and increments requested
+             * while stopped happen at once (above), so release the queued
+             * ones now rather than leave their waiters blocked.
+             */
+            memcpy(due, s->pending_sync, sizeof(due));
+            memset(s->pending_sync, 0, sizeof(s->pending_sync));
+            for (unsigned id = 0; id < 32; id++) {
+                while (due[id]--) {
+                    tegra30_host1x_increment(s->host1x, id);
+                }
+            }
         }
         break;
     case 0x38:

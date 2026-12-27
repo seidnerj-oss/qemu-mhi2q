@@ -6,6 +6,7 @@
 #include "ui/console.h"
 #include "qemu/timer.h"
 #include "hw/misc/tegra30_host1x.h"
+#include "hw/misc/tegra30_mc.h"
 
 /*
  * nVidia Tegra 3 Display Controller (DC).
@@ -49,6 +50,10 @@ struct Tegra30DCState {
     qemu_irq irq;
     QEMUTimer *frame_timer;
     Tegra30Host1xState *host1x;
+    /* Window buffer addresses are SMMU IOVAs when the MC enables
+     * translation for this controller's ASID register (DC 0x240, DCB 0x244). */
+    Tegra30MCState *mc;
+    unsigned smmu_group;
     uint32_t pending_sync[32];
 
     /* Flat backing store so any unmodelled register reads back what was

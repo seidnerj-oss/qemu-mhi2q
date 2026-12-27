@@ -251,6 +251,11 @@ static void tegra30_realize(DeviceState *dev, Error **errp)
                        qdev_get_gpio_in(DEVICE(&s->a9mpcore), 65));
     s->dc_a.host1x = &s->host1x;
     s->dc_b.host1x = &s->host1x;
+    /* MC_SMMU_DC_ASID / MC_SMMU_DCB_ASID (Linux tegra30 swgroups). */
+    s->dc_a.mc = &s->mc;
+    s->dc_a.smmu_group = 0x240;
+    s->dc_b.mc = &s->mc;
+    s->dc_b.smmu_group = 0x244;
     sysbus_realize(SYS_BUS_DEVICE(&s->dc_a), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->dc_a), 0, 0x54200000);
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->dc_a), 0,
