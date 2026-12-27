@@ -31,6 +31,8 @@
 #include "qemu/main-loop.h"
 #include "qemu/notify.h"
 #include "qemu/guest-random.h"
+#include "qemu/bql-hold.h"
+#include "qemu/cutils.h"
 #include "hw/core/boards.h"
 #include "accel/tcg/cpu-loop.h"
 #include "tcg/startup.h"
@@ -58,6 +60,96 @@ static void mttcg_force_rcu(Notifier *notify, void *data)
 }
 
 /*
+ * Stall log: with MHI2_VCPU_STALL_US=<us>, each vCPU thread writes a line to
+ * stderr for every gap of at least that long between two runs of guest code,
+ * with the part spent waiting for the BQL after the first run, the thread's
+ * CPU time in the gap, and the start of the gap (g_get_monotonic_time()).
+ * A halted or paused vCPU is a gap too.
+ *
+ * Lines are collected per thread and written outside the BQL, at most once a
+ * second unless the buffer fills up, so the log does not cause stalls itself.
+ * Lines of the last second can be missing when QEMU exits.
+ */
+#define STALL_BUF_SIZE 65536
+#define STALL_FLUSH_US 1000000
+
+typedef struct StallLog {
+    int64_t min_us;             /* 0: off */
+    int64_t exited_us;          /* end of the last run; 0 before the first */
+    int64_t exited_cpu_ns;
+    int64_t bql_us;
+    int64_t flushed_us;
+    size_t len;
+    char *buf;
+} StallLog;
+
+static void stall_init(StallLog *l)
+{
+    const char *us = getenv("MHI2_VCPU_STALL_US");
+
+    if (us && qemu_strtoi64(us, NULL, 0, &l->min_us) == 0 && l->min_us > 0) {
+        l->buf = g_malloc(STALL_BUF_SIZE);
+    } else {
+        l->min_us = 0;
+    }
+}
+
+static void stall_flush(StallLog *l)
+{
+    if (l->len && write(STDERR_FILENO, l->buf, l->len) < 0) {
+        /* Only a debug log: drop the lines. */
+    }
+    l->len = 0;
+}
+
+/* Before guest code runs, without the BQL. */
+static void stall_enter(StallLog *l, int cpu_index)
+{
+    int64_t now, gap;
+
+    if (!l->min_us || !l->exited_us) {
+        return;
+    }
+    now = g_get_monotonic_time();
+    gap = now - l->exited_us;
+    if (gap >= l->min_us) {
+        size_t room = STALL_BUF_SIZE - l->len;
+        int64_t cpu_ns = bql_hold_thread_cpu_ns() - l->exited_cpu_ns;
+        int n = snprintf(l->buf + l->len, room,
+                         "vcpu-stall cpu=%d gap_us=%" PRId64 " bql_us=%" PRId64
+                         " cpu_us=%" PRId64 " at_us=%" PRId64 "\n",
+                         cpu_index, gap, l->bql_us, cpu_ns / 1000,
+                         l->exited_us);
+
+        if (n > 0 && n < room) {
+            l->len += n;
+        }
+    }
+    if (l->len > STALL_BUF_SIZE * 3 / 4 ||
+        (l->len && now - l->flushed_us > STALL_FLUSH_US)) {
+        stall_flush(l);
+        l->flushed_us = now;
+    }
+}
+
+/* After guest code ran, before the BQL is taken. */
+static void stall_exit(StallLog *l)
+{
+    if (l->min_us) {
+        l->exited_cpu_ns = bql_hold_thread_cpu_ns();
+        l->exited_us = g_get_monotonic_time();
+    }
+}
+
+/* The BQL is taken again. */
+static void stall_locked(StallLog *l)
+{
+    if (l->min_us) {
+        l->bql_us = g_get_monotonic_time() - l->exited_us;
+    }
+}
+
+/*
  * In the multi-threaded case each vCPU has its own thread. The TLS
  * variable current_cpu can be used deep in the code to find the
  * current CPUState for a given thread.
@@ -67,6 +159,7 @@ static void *mttcg_cpu_thread_fn(void *arg)
 {
     MttcgForceRcuNotifier force_rcu;
     CPUState *cpu = arg;
+    StallLog stall = { 0 };
 
     assert(tcg_enabled());
     g_assert(!icount_enabled());
@@ -76,6 +169,7 @@ static void *mttcg_cpu_thread_fn(void *arg)
     force_rcu.cpu = cpu;
     rcu_add_force_rcu_notifier(&force_rcu.notifier);
     tcg_register_thread();
+    stall_init(&stall);
 
     bql_lock();
     qemu_thread_get_self(cpu->thread);
@@ -93,8 +187,11 @@ static void *mttcg_cpu_thread_fn(void *arg)
             int excp;
 
             bql_unlock();
+            stall_enter(&stall, cpu->cpu_index);
             excp = tcg_cpu_exec(cpu);
+            stall_exit(&stall);
             bql_lock();
+            stall_locked(&stall);
             switch (excp) {
             case EXCP_DEBUG:
                 cpu_handle_guest_debug(cpu);
@@ -118,6 +215,8 @@ static void *mttcg_cpu_thread_fn(void *arg)
 
     tcg_cpu_destroy(cpu);
     bql_unlock();
+    stall_flush(&stall);
+    g_free(stall.buf);
     rcu_remove_force_rcu_notifier(&force_rcu.notifier);
     rcu_unregister_thread();
     return NULL;

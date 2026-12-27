@@ -142,10 +142,12 @@ Pillow.
 - `vcsnap.py` boots once, saves a snapshot and restores it in seconds, for
   work that does not need the pictures.
 
-QEMU itself has two switches for slow runs. `MHI2_BQL_HOLD_US=<us>` logs every
+QEMU itself has three switches for slow runs. `MHI2_BQL_HOLD_US=<us>` logs every
 hold of QEMU's big lock that lasts at least that long, with the code that
 took it and the slowest callbacks inside, to stderr or the file in
-`MHI2_BQL_HOLD_LOG`. `MHI2_CHR_FILE_LINEBUF=1` makes a `file:` serial port
+`MHI2_BQL_HOLD_LOG`. `MHI2_VCPU_STALL_US=<us>` logs to stderr every gap of at
+least that long in which a virtual CPU ran no guest code, idle time included.
+`MHI2_CHR_FILE_LINEBUF=1` makes a `file:` serial port
 write whole lines instead of single bytes.
 
 ## Known limits
