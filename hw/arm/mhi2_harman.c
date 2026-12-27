@@ -9,6 +9,7 @@
 #include "hw/arm/tegra30.h"
 #include "hw/core/loader.h"
 #include "system/reset.h"
+#include "system/qtest.h"
 #include "hw/misc/mmx_ioc.h"
 #include "hw/misc/glbridge.h"
 #include "hw/i2c/i2c.h"
@@ -81,7 +82,8 @@ static void mhi2_harman_init(MachineState *machine)
     Tegra30State *soc;
     MHI2MachineState *ms = (MHI2MachineState *)machine;
 
-    if (!machine->firmware) {
+    /* qtest runs no guest code, so it may start the board without firmware. */
+    if (!machine->firmware && !qtest_enabled()) {
         error_report("MHI2 requires -bios <64 MiB NOR image>");
         exit(1);
     }
@@ -196,21 +198,26 @@ static void mhi2_harman_init(MachineState *machine)
         }
     }
 
-    uint8_t *nor;
-    size_t nor_size;
-    if (!g_file_get_contents(machine->firmware, (gchar **) &nor, (gsize *) &nor_size, NULL)) {
-        error_report("Failed to load nor");
-        exit(1);
-    }
+    if (machine->firmware) {
+        uint8_t *nor;
+        size_t nor_size;
 
-    if (nor_size != 64 * MiB) {
-        error_report("MHI2 NOR image must be exactly 64 MiB");
-        exit(1);
-    }
+        if (!g_file_get_contents(machine->firmware, (gchar **)&nor,
+                                 (gsize *)&nor_size, NULL)) {
+            error_report("Failed to load nor");
+            exit(1);
+        }
 
-    /* QuickBoot is shadowed to and executed from DRAM at 0x83F28000. */
-    rom_add_blob_fixed("mhi2-quickboot-shadow", nor, nor_size, 0x83F28000);
-    g_free(nor);
+        if (nor_size != 64 * MiB) {
+            error_report("MHI2 NOR image must be exactly 64 MiB");
+            exit(1);
+        }
+
+        /* QuickBoot is shadowed to and executed from DRAM at 0x83F28000. */
+        rom_add_blob_fixed("mhi2-quickboot-shadow", nor, nor_size,
+                           0x83F28000);
+        g_free(nor);
+    }
 
     /*
      * NOR boot flash window at 0x48000000.  The firmware probes the NOR as an
@@ -220,11 +227,13 @@ static void mhi2_harman_init(MachineState *machine)
      * a plain RAM window.  64 MiB, x16, 512 x 128 KiB sectors.
      */
     /* Writable per-run overlay: QNX persists files without modifying -bios. */
-    BlockBackend *nor_blk = blk_new_open(
-        machine->firmware,
-        NULL, NULL, BDRV_O_RDWR | BDRV_O_SNAPSHOT, &error_fatal);
     DeviceState *flash = qdev_new(TYPE_PFLASH_CFI02);
-    qdev_prop_set_drive(flash, "drive", nor_blk);
+    if (machine->firmware) {
+        BlockBackend *nor_blk = blk_new_open(
+            machine->firmware,
+            NULL, NULL, BDRV_O_RDWR | BDRV_O_SNAPSHOT, &error_fatal);
+        qdev_prop_set_drive(flash, "drive", nor_blk);
+    }
     qdev_prop_set_uint32(flash, "num-blocks", 512);
     qdev_prop_set_uint32(flash, "sector-length", 0x20000);
     qdev_prop_set_uint8(flash, "width", 2);
@@ -250,7 +259,7 @@ static void mhi2_harman_init(MachineState *machine)
             error_report("Cannot load IRAM image %s", ms->iram_filename);
             exit(1);
         }
-    } else {
+    } else if (!qtest_enabled()) {
         error_report("Quickboot needs -machine iram=<captured IRAM/BIT image>");
         exit(1);
     }

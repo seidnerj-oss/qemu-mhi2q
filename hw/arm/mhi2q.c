@@ -22,6 +22,7 @@
 #include "hw/core/qdev-properties.h"
 #include "system/address-spaces.h"
 #include "system/reset.h"
+#include "system/qtest.h"
 #include "hw/arm/apq8064.h"
 #include "hw/misc/glbridge.h"
 #include "hw/sd/sd.h"
@@ -193,7 +194,8 @@ static void mhi2q_init(MachineState *machine)
     uint8_t *image;
     gsize size;
 
-    if (!machine->firmware) {
+    /* qtest runs no guest code, so it may start the board without firmware. */
+    if (!machine->firmware && !qtest_enabled()) {
         error_report("mhi2q requires -bios <QNX image without MBN header>");
         exit(1);
     }
@@ -207,14 +209,17 @@ static void mhi2q_init(MachineState *machine)
     memory_region_add_subregion(get_system_memory(), APQ8064_DDR_BASE,
                                 machine->ram);
 
-    if (!g_file_get_contents(machine->firmware, (gchar **)&image, &size,
-                             NULL) ||
-        size > machine->ram_size - (MHI2Q_IFS_LOAD_ADDR - APQ8064_DDR_BASE)) {
-        error_report("cannot load QNX image %s", machine->firmware);
-        exit(1);
+    if (machine->firmware) {
+        if (!g_file_get_contents(machine->firmware, (gchar **)&image, &size,
+                                 NULL) ||
+            size > machine->ram_size -
+                   (MHI2Q_IFS_LOAD_ADDR - APQ8064_DDR_BASE)) {
+            error_report("cannot load QNX image %s", machine->firmware);
+            exit(1);
+        }
+        rom_add_blob_fixed("mhi2q-ifs", image, size, MHI2Q_IFS_LOAD_ADDR);
+        g_free(image);
     }
-    rom_add_blob_fixed("mhi2q-ifs", image, size, MHI2Q_IFS_LOAD_ADDR);
-    g_free(image);
     mhi2q_load_smem(ms);
 
     /* eMMC on SDC1, from -drive if=sd,index=0 (GPT image). */
