@@ -142,6 +142,15 @@ SB1_ACTIVE = int(os.environ.get("QNX6_SB1_ACTIVE", "0"))  # 1 => SB#1 serial hig
 VOLID = int(os.environ.get("QNX6_VOLID", "0"))
 INODE_SLACK = int(os.environ.get("QNX6_INODE_SLACK", "0"))
 
+def mmap_kwargs(version):
+    """Extra mmap.mmap() keywords for this Python.
+
+    trackfd=False (Python 3.13+) keeps mmap from duplicating each file's
+    descriptor, so a large tree does not run out of descriptors. Python 3.12
+    has no trackfd keyword and rejects it.
+    """
+    return {"trackfd": False} if version >= (3, 13) else {}
+
 def build(srcdir, outpath, slack_blocks=512, partition_blocks=None):
     qb = Qnx6Builder(outpath, slack_blocks)
 
@@ -205,7 +214,7 @@ def build(srcdir, outpath, slack_blocks=512, partition_blocks=None):
             inode_data[ino] = (tgt, 0o120777, QNX6_FILE_NORMAL)
         else:
             with open(path, "rb") as fh:
-                inode_data[ino] = (mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ, trackfd=False) if os.fstat(fh.fileno()).st_size else b"", 0o100755, QNX6_FILE_NORMAL)
+                inode_data[ino] = (mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ, **mmap_kwargs(sys.version_info)) if os.fstat(fh.fileno()).st_size else b"", 0o100755, QNX6_FILE_NORMAL)
 
     # ---- size precompute -> power-safe SYSTEM area size (2 halves) ----
     file_tree_total = sum(total_blocks_for((len(inode_data[i][0]) + BS - 1)//BS)
