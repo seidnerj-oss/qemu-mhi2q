@@ -73,7 +73,8 @@ static bool aprofile_require_alignment(CPUARMState *env, int el, uint64_t sctlr)
         /* Stage 2 translation enabled: memory type in PTE. */
         return false;
     }
-    return true;
+    /* Implementations that treat untranslated data as Normal memory. */
+    return !env_archcpu(env)->mmu_off_normal;
 #endif
 }
 

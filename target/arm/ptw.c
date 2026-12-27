@@ -3681,7 +3681,10 @@ static bool get_phys_addr_disabled(CPUARMState *env,
             }
         }
         if (memattr == 0) {
-            if (access_type == MMU_INST_FETCH) {
+            if (env_archcpu(env)->mmu_off_normal &&
+                access_type != MMU_INST_FETCH) {
+                memattr = 0x44;  /* Normal, NC: see ARMCPU.mmu_off_normal */
+            } else if (access_type == MMU_INST_FETCH) {
                 if (regime_sctlr(env, mmu_idx) & SCTLR_I) {
                     memattr = 0xee;  /* Normal, WT, RA, NT */
                 } else {

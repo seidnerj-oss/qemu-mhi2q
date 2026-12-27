@@ -417,8 +417,19 @@ static void sd_ocr_powerup(void *opaque)
     }
 }
 
+/*
+ * A dual-voltage eMMC device reports 1.70-1.95 V (bit 7) and 2.7-3.6 V
+ * (bits 15-23); bits 8-14 are reserved (JESD84 OCR register).
+ */
+#define EMMC_OCR_DUAL_VOLTAGE   0x00ff8080
+
 static void sd_set_ocr(SDState *sd)
 {
+    if (sd_is_emmc(sd)) {
+        sd->ocr = EMMC_OCR_DUAL_VOLTAGE;
+        return;
+    }
+
     /* All voltages OK */
     sd->ocr = R_OCR_VDD_VOLTAGE_WIN_HI_MASK;
 
@@ -831,7 +842,8 @@ static void sd_response_r3_make(SDState *sd, uint8_t *response)
         sd_response_r1_make(sd, response);
         response++;
     }
-    stl_be_p(response, sd->ocr & ACMD41_R3_MASK);
+    /* eMMC's CMD1 returns the whole OCR, including the 1.8 V bit. */
+    stl_be_p(response, sd_is_emmc(sd) ? sd->ocr : sd->ocr & ACMD41_R3_MASK);
 }
 
 static void sd_response_r6_make(SDState *sd, uint8_t *response)

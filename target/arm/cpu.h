@@ -1134,6 +1134,13 @@ struct ArchCPU {
     uint64_t reset_cbar;
     uint32_t reset_auxcr;
     bool reset_hivecs;
+    /*
+     * Treat data accesses with stage 1 translation disabled as Normal
+     * memory rather than Device, so unaligned accesses do not fault. For
+     * v7 cores without the Virtualization Extensions this is UNPREDICTABLE
+     * and some implementations (Qualcomm Krait) allow it.
+     */
+    bool mmu_off_normal;
     uint8_t reset_l0gptsz;
 
     /*
