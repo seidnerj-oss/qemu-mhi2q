@@ -137,6 +137,28 @@ class Checks(unittest.TestCase):
         self.assertEqual(p.handle(7, request),
                          [(1, request+array([0x101], 'i')+array([0], 'i'))])
 
+    def test_car_coding_override_is_served(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            'emu_car_coding', Path(__file__).resolve().parents[1] / 'mhi2q' / 'emu_car_coding.py')
+        emu_car_coding = importlib.util.module_from_spec(spec)
+        import sys
+        sys.path.insert(0, str(Path(spec.origin).parent))
+        spec.loader.exec_module(emu_car_coding)
+        coding = emu_car_coding.CODING
+        default = Persistence().values['28180695:1']['value']
+        self.assertNotEqual(default, coding.hex())
+        with patch.dict(os.environ, {'MHI2_CAR_CODING': coding.hex()}):
+            p = Persistence()
+        request = array([28180695]) + array([1])
+        self.assertEqual(p.handle(7, request),
+                         [(0, request + b'\0' + struct.pack('!I', 1) +
+                           array(coding, 'B') + array([0], 'i'))])
+        for bad in ('zz', '00' * 24):
+            with patch.dict(os.environ, {'MHI2_CAR_CODING': bad}):
+                with self.assertRaises(ValueError):
+                    Persistence()
+
     def test_garage_button_list_transaction(self):
         s = Services()
         # Actual startup request: all records, RA0, start 0, count 3, transaction 1.

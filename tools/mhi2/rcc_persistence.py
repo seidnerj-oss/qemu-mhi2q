@@ -4,8 +4,23 @@ The initial data is the explicit simulated vehicle profile. Writes survive for
 this emulator session, matching the VM's default snapshot mode.
 """
 import json
+import os
 import struct
 from pathlib import Path
+
+
+CAR_CODING_KEY = '28180695:1'  # DIAG_COD partition, key 1 (25 bytes)
+
+
+def car_coding(text):
+    """Validate a car coding given as hex (MHI2_CAR_CODING); return it."""
+    try:
+        coding = bytes.fromhex(text)
+    except ValueError:
+        raise ValueError('MHI2_CAR_CODING must be hex') from None
+    if len(coding) != 25:
+        raise ValueError('MHI2_CAR_CODING must be 25 bytes, got %d' % len(coding))
+    return coding.hex()
 
 
 def array(values, fmt='I'):
@@ -35,6 +50,12 @@ class Persistence:
         # as UTF-8. OnlineRegistrationServiceImpl uses it as vehicle.snr.
         self.values['0:3221291024'] = dict(
             type='blob', value=self.identity['fazit_id'].encode('utf-8').hex())
+        # The RCC-path counterpart of tools/mhi2q --emu-car-coding: the
+        # coding is served from this store instead of being written into
+        # the unit's local persistence (e.g. its CODING for an A4 B9).
+        if os.environ.get('MHI2_CAR_CODING'):
+            self.values[CAR_CODING_KEY] = dict(
+                type='blob', value=car_coding(os.environ['MHI2_CAR_CODING']))
         metadata = common_metadata() if metadata is None else metadata
         if metadata.get('release') == 'MHI2_ER_POG11_K5126':
             self.configure_porsche(config)
