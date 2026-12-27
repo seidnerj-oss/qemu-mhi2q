@@ -1,6 +1,7 @@
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
 #include "qemu/log.h"
 #include "qemu/module.h"
@@ -79,6 +80,24 @@ static void tegra30_snor_do_dma(Tegra30SnorState *s)
     s->regs[SNOR_STATUS / 4] = (s->regs[SNOR_STATUS / 4] & ~SNOR_STA_DEVICE_BSY)
                                | SNOR_STA_SLAVE_DONE;
     if (dma_cfg & SNOR_DMA_CFG_IE_DMA_DONE) {
+        if (s->irq_delay_ns) {
+            /*
+             * Real transfers take time: libnvnordma's interrupt thread is not
+             * ready for a completion inside the CONFIG write that started it.
+             */
+            timer_mod(s->irq_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                      s->irq_delay_ns);
+        } else {
+            qemu_irq_raise(s->irq);
+        }
+    }
+}
+
+static void tegra30_snor_irq_timer_cb(void *opaque)
+{
+    Tegra30SnorState *s = opaque;
+
+    if (s->regs[SNOR_DMA_CFG / 4] & SNOR_DMA_CFG_IS_DMA_DONE) {
         qemu_irq_raise(s->irq);
     }
 }
@@ -116,6 +135,7 @@ static void tegra30_snor_write(void *opaque, hwaddr offset, uint64_t val,
         }
         s->regs[SNOR_DMA_CFG / 4] = newv | (cur & SNOR_DMA_CFG_IS_DMA_DONE);
         if (!(s->regs[SNOR_DMA_CFG / 4] & SNOR_DMA_CFG_IS_DMA_DONE)) {
+            timer_del(s->irq_timer);
             qemu_irq_lower(s->irq);
         }
         return;
@@ -151,6 +171,7 @@ static void tegra30_snor_reset(DeviceState *dev)
     Tegra30SnorState *s = TEGRA30_SNOR(dev);
 
     memset(s->regs, 0, sizeof(s->regs));
+    timer_del(s->irq_timer);
 }
 
 static void tegra30_snor_init(Object *obj)
@@ -162,7 +183,31 @@ static void tegra30_snor_init(Object *obj)
                           TYPE_TEGRA30_SNOR, TEGRA30_SNOR_IOSIZE);
     sysbus_init_mmio(sbd, &s->iomem);
     sysbus_init_irq(sbd, &s->irq);
+    s->irq_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, tegra30_snor_irq_timer_cb,
+                                s);
 }
+
+static bool tegra30_snor_irq_timer_needed(void *opaque)
+{
+    Tegra30SnorState *s = opaque;
+
+    return timer_pending(s->irq_timer);
+}
+
+static const VMStateDescription tegra30_snor_irq_timer_vmstate = {
+    .name = "tegra30-snor/irq-timer",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = tegra30_snor_irq_timer_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_TIMER_PTR(irq_timer, Tegra30SnorState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static const Property tegra30_snor_properties[] = {
+    DEFINE_PROP_UINT32("irq-delay-ns", Tegra30SnorState, irq_delay_ns, 0),
+};
 
 static const VMStateDescription tegra30_snor_vmstate = {
     .name = "tegra30-snor",
@@ -171,6 +216,10 @@ static const VMStateDescription tegra30_snor_vmstate = {
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(regs, Tegra30SnorState, TEGRA30_SNOR_NUM_REGS),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &tegra30_snor_irq_timer_vmstate,
+        NULL
     }
 };
 
@@ -180,6 +229,7 @@ static void tegra30_snor_class_init(ObjectClass *klass, const void *data)
 
     device_class_set_legacy_reset(dc, tegra30_snor_reset);
     dc->vmsd = &tegra30_snor_vmstate;
+    device_class_set_props(dc, tegra30_snor_properties);
 }
 
 static const TypeInfo tegra30_snor_info = {

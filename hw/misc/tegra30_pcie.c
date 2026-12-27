@@ -21,6 +21,7 @@
 #include "chardev/char-fe.h"
 #include "hw/ide/ide-internal.h"
 #include "qapi/error.h"
+#include "migration/vmstate.h"
 
 #define TYPE_TEGRA30_PCIE "tegra30-pcie"
 OBJECT_DECLARE_SIMPLE_TYPE(Tegra30PCIEState, TEGRA30_PCIE)
@@ -768,8 +769,48 @@ static const Property pcie_properties[] = {
     DEFINE_PROP_STRING("dvd-drive", Tegra30PCIEState, ata_drive),
 };
 
+/*
+ * Guest-visible register and mailbox state, so a snapshot restore keeps what
+ * the guest programmed.  Not carried: an IDE command or bus-master DMA in
+ * flight (ata_prd, ata_active), and bytes queued to or from the host-side
+ * chardevs (most_video, peer, pending), which belong to the host connection
+ * rather than the guest.  The 1 ms poll timer is re-armed by reset and
+ * rearms itself, so it needs no state either.
+ */
+static int tegra30_pcie_post_load(void *opaque, int version_id)
+{
+    Tegra30PCIEState *s = opaque;
+
+    return s->tx_head < 32 && s->rx_head < 32 ? 0 : -EINVAL;
+}
+
+static const VMStateDescription vmstate_tegra30_pcie = {
+    .name = TYPE_TEGRA30_PCIE,
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .post_load = tegra30_pcie_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(regs, Tegra30PCIEState, 0x5000 / 4),
+        VMSTATE_UINT32_ARRAY(config, Tegra30PCIEState, 256 / 4),
+        VMSTATE_UINT32_ARRAY(app, Tegra30PCIEState, 0x1000 / 4),
+        VMSTATE_UINT32_ARRAY(shared, Tegra30PCIEState, 0x4000 / 4),
+        VMSTATE_UINT8_ARRAY(ata_mailbox, Tegra30PCIEState, 0x4000),
+        VMSTATE_UINT32_ARRAY(ata_timing, Tegra30PCIEState, 0x80 / 4),
+        VMSTATE_UINT8(ata_bm_cmd, Tegra30PCIEState),
+        VMSTATE_UINT8(ata_bm_status, Tegra30PCIEState),
+        VMSTATE_BOOL_ARRAY(bar_probe, Tegra30PCIEState, 4),
+        VMSTATE_UINT32_ARRAY(most, Tegra30PCIEState, 0x1000 / 4),
+        VMSTATE_UINT8(most_pending, Tegra30PCIEState),
+        VMSTATE_UINT32(tx_head, Tegra30PCIEState),
+        VMSTATE_UINT32(rx_head, Tegra30PCIEState),
+        VMSTATE_BOOL(link_notified, Tegra30PCIEState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static void pcie_class_init(ObjectClass *klass, const void *data)
 {
+    DEVICE_CLASS(klass)->vmsd = &vmstate_tegra30_pcie;
     device_class_set_legacy_reset(DEVICE_CLASS(klass), pcie_reset);
     DEVICE_CLASS(klass)->realize = pcie_realize;
     device_class_set_props(DEVICE_CLASS(klass), pcie_properties);

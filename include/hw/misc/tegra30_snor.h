@@ -3,6 +3,7 @@
 
 #include "qom/object.h"
 #include "hw/core/sysbus.h"
+#include "qemu/timer.h"
 
 /**
  * @name Constants
@@ -47,6 +48,12 @@ struct Tegra30SnorState {
 
     /** DMA-completion interrupt line */
     qemu_irq irq;
+
+    /** Virtual ns between DMA completion and the interrupt (0: at once) */
+    uint32_t irq_delay_ns;
+
+    /** Raises irq once irq_delay_ns has passed */
+    QEMUTimer *irq_timer;
 };
 
 #endif /* HW_MISC_TEGRA30_SNOR_H */

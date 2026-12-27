@@ -5,6 +5,7 @@
 #include "qemu/units.h"
 #include "hw/core/qdev.h"
 #include "hw/core/qdev-clock.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/char/serial-mm.h"
 #include "hw/misc/unimp.h"
@@ -132,6 +133,8 @@ static void tegra30_realize(DeviceState *dev, Error **errp)
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->arb_sema), 0, 0x60002000);
 
     /* SNOR (sync NOR) controller; QuickBoot DMAs the NOR off this. */
+    qdev_prop_set_uint32(DEVICE(&s->snor), "irq-delay-ns",
+                         s->snor_irq_delay_ns);
     sysbus_realize(SYS_BUS_DEVICE(&s->snor), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->snor), 0, 0x70009000);
 
@@ -288,6 +291,8 @@ static void tegra30_realize(DeviceState *dev, Error **errp)
         s->sdmmc[i] = qdev_new(TYPE_SYSBUS_SDHCI);
         object_property_add_child(OBJECT(s), "sdmmc[*]", OBJECT(s->sdmmc[i]));
         qdev_prop_set_uint32(s->sdmmc[i], "capareg", 0x05780A8A);
+        qdev_prop_set_uint32(s->sdmmc[i], "irq-delay-ns",
+                             s->sdmmc_irq_delay_ns);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(s->sdmmc[i]), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(s->sdmmc[i]), 0, sdmmc_base[i]);
         /*
@@ -302,7 +307,7 @@ static void tegra30_realize(DeviceState *dev, Error **errp)
     }
 
     /* The soldered Marvell combo chip occupies SDMMC2. */
-    {
+    if (s->wifi) {
         DeviceState *wifi = qdev_new("mv8787-sdio");
         qemu_configure_nic_device(wifi, true, "wifi");
         qdev_realize_and_unref(wifi, qdev_get_child_bus(s->sdmmc[1], "sd-bus"),
@@ -371,11 +376,20 @@ static void tegra30_realize(DeviceState *dev, Error **errp)
     info_report("Tegra30 realized");
 }
 
+static const Property tegra30_properties[] = {
+    DEFINE_PROP_BOOL("wifi", Tegra30State, wifi, true),
+    DEFINE_PROP_UINT32("sdmmc-irq-delay-ns", Tegra30State, sdmmc_irq_delay_ns,
+                       0),
+    DEFINE_PROP_UINT32("snor-irq-delay-ns", Tegra30State, snor_irq_delay_ns,
+                       0),
+};
+
 static void tegra30_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
 
     dc->realize = tegra30_realize;
+    device_class_set_props(dc, tegra30_properties);
 }
 
 static const TypeInfo tegra30_type_info = {

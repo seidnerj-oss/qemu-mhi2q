@@ -88,6 +88,12 @@ struct Tegra30State {
     MemoryRegion nor_flash;
     MemoryRegion evp;
     MemoryRegion iram;
+
+    /* Model the SDMMC2 Wi-Fi chip; it is unmigratable. */
+    bool wifi;
+    /* Forwarded to each SDMMC controller's "irq-delay-ns" (0 = none). */
+    uint32_t sdmmc_irq_delay_ns;
+    uint32_t snor_irq_delay_ns;
 };
 
 #endif /* HW_ARM_TEGRA30_H */

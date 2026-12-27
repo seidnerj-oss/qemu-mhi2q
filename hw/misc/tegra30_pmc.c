@@ -5,9 +5,12 @@
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "hw/misc/tegra30_pmc.h"
+#include "hw/core/qdev-properties.h"
+#include "system/runstate.h"
 
 /* Register offsets */
 enum {
+    REG_PMC_CNTRL                   = 0x000,
     REG_PWRGATE_TOGGLE              = 0x030,
     REG_REMOVE_CLAMPING             = 0x034,
     REG_APBDEV_PMC_PWRGATE_STATUS_0 = 0x038,
@@ -68,6 +71,13 @@ static void tegra30_pmc_write(void *opaque, hwaddr offset,
     const uint32_t idx = REG_INDEX(offset);
 
     switch (offset) {
+    case REG_PMC_CNTRL:
+        /* MAIN_RST (bit 4) resets the whole chip; it reads back as 0. */
+        if (s->main_reset && (val & BIT(4))) {
+            qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+            val &= ~BIT(4);
+        }
+        break;
     case REG_PWRGATE_TOGGLE:
         /* START toggles the selected partition; completion clears START. */
         if ((val & BIT(8)) && (val & 0x1f) < 14) {
@@ -137,10 +147,15 @@ static const VMStateDescription tegra30_pmc_vmstate = {
     }
 };
 
+static const Property tegra30_pmc_properties[] = {
+    DEFINE_PROP_BOOL("main-reset", Tegra30PmcState, main_reset, false),
+};
+
 static void tegra30_pmc_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
+    device_class_set_props(dc, tegra30_pmc_properties);
     device_class_set_legacy_reset(dc, tegra30_pmc_reset);
     dc->vmsd = &tegra30_pmc_vmstate;
 }

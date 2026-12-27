@@ -41,6 +41,9 @@ struct Tegra30PmcState {
     /** Array of hardware registers */
     uint32_t regs[TEGRA30_PMC_REGS_NUM];
 
+    /** PMC_CNTRL.MAIN_RST requests a system reset (opt-in per board) */
+    bool main_reset;
+
 };
 
 #endif /* HW_MISC_TEGRA30_PMC_H */

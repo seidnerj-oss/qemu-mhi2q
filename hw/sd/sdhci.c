@@ -217,7 +217,10 @@ static uint8_t sdhci_slotint(SDHCIState *s)
          ((s->norintsts & SDHC_NIS_REMOVE) && (s->wakcon & SDHC_WKUP_ON_RMV));
 }
 
-/* Return true if IRQ was pending and delivered */
+/*
+ * Return true if an interrupt is pending. With irq-delay-ns set, a newly
+ * pending interrupt is raised on the line only when irq_timer expires.
+ */
 static bool sdhci_update_irq(SDHCIState *s)
 {
     bool pending;
@@ -229,9 +232,27 @@ static bool sdhci_update_irq(SDHCIState *s)
     }
     pending = sdhci_slotint(s);
 
+    if (pending && !s->irq_level && s->irq_delay_ns) {
+        if (!timer_pending(s->irq_timer)) {
+            timer_mod(s->irq_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                      s->irq_delay_ns);
+        }
+        return pending;
+    }
+
+    timer_del(s->irq_timer);
+    s->irq_level = pending;
     qemu_set_irq(s->irq, pending);
 
     return pending;
+}
+
+static void sdhci_irq_timer_cb(void *opaque)
+{
+    SDHCIState *s = opaque;
+
+    s->irq_level = sdhci_slotint(s);
+    qemu_set_irq(s->irq, s->irq_level);
 }
 
 static uint8_t sdhci_get_dma_type(SDHCIState *s)
@@ -327,6 +348,7 @@ static void sdhci_reset(SDHCIState *s)
 
     timer_del(s->insert_timer);
     timer_del(s->transfer_timer);
+    timer_del(s->irq_timer);
 
     /*
      * Set all registers to 0. Capabilities/Version registers are not cleared
@@ -1000,7 +1022,10 @@ static void sdhci_do_adma(SDHCIState *s)
             }
 
             if (sdhci_update_irq(s) && !(dscr.attr & SDHC_ADMA_ATTR_END)) {
-                /* IRQ delivered, reschedule current transfer */
+                /*
+                 * IRQ pending (raised now, or after irq-delay-ns): yield
+                 * and reschedule the current transfer.
+                 */
                 break;
             }
         }
@@ -1542,6 +1567,7 @@ void sdhci_initfn(SDHCIState *s)
                                    sdhci_raise_insertion_irq, s);
     s->transfer_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                      sdhci_data_transfer, s);
+    s->irq_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sdhci_irq_timer_cb, s);
 
     s->io_ops = &sdhci_mmio_ops;
 }
@@ -1550,6 +1576,7 @@ void sdhci_uninitfn(SDHCIState *s)
 {
     timer_free(s->insert_timer);
     timer_free(s->transfer_timer);
+    timer_free(s->irq_timer);
 
     g_free(s->fifo_buffer);
     s->fifo_buffer = NULL;
@@ -1646,6 +1673,25 @@ static const VMStateDescription sdhci_pending_insert_vmstate = {
     },
 };
 
+static bool sdhci_irq_delay_vmstate_needed(void *opaque)
+{
+    SDHCIState *s = opaque;
+
+    return s->irq_delay_ns;
+}
+
+static const VMStateDescription sdhci_irq_delay_vmstate = {
+    .name = "sdhci/irq-delay",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = sdhci_irq_delay_vmstate_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(irq_level, SDHCIState),
+        VMSTATE_TIMER_PTR(irq_timer, SDHCIState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static const VMStateDescription sdhci_sdma_boundary_paused_vmstate = {
     .name = "sdhci/sdma_boundary_paused",
     .version_id = 1,
@@ -1698,6 +1744,7 @@ const VMStateDescription sdhci_vmstate = {
         &sdhci_hostctl2_vmstate,
         &sdhci_pending_insert_vmstate,
         &sdhci_sdma_boundary_paused_vmstate,
+        &sdhci_irq_delay_vmstate,
         NULL
     },
 };
@@ -1721,6 +1768,7 @@ static const Property sdhci_sysbus_properties[] = {
                      dma_mr, TYPE_MEMORY_REGION, MemoryRegion *),
     DEFINE_PROP_BOOL("wp-inverted", SDHCIState,
                      wp_inverted, false),
+    DEFINE_PROP_UINT32("irq-delay-ns", SDHCIState, irq_delay_ns, 0),
 };
 
 static void sdhci_sysbus_init(Object *obj)

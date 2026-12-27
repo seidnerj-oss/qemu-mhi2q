@@ -48,7 +48,9 @@ struct SDHCIState {
 
     QEMUTimer *insert_timer;       /* timer for 'changing' sd card. */
     QEMUTimer *transfer_timer;
+    QEMUTimer *irq_timer;          /* delays raising irq by irq_delay_ns */
     qemu_irq irq;
+    bool irq_level;                /* level last driven on irq */
 
     /* Registers cleared on reset */
     uint32_t sdmasysad;    /* SDMA System Address register */
@@ -96,6 +98,12 @@ struct SDHCIState {
 
     /* Configurable properties */
     bool pending_insert_quirk; /* Quirk for Raspberry Pi card insert int */
+    /*
+     * Virtual-time delay before a newly pending interrupt is raised (0 =
+     * raise at once). Real controllers never assert completion inside the
+     * register write that started the transfer.
+     */
+    uint32_t irq_delay_ns;
     uint32_t quirks;
     uint8_t sd_spec_version;
     uint8_t uhs_mode;
