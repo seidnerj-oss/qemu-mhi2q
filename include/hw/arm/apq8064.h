@@ -1,0 +1,88 @@
+/*
+ * Qualcomm APQ8064 (Snapdragon S4 Pro, quad Krait 300) SoC
+ *
+ * Copyright (c) 2026 seidnerj
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#ifndef HW_ARM_APQ8064_H
+#define HW_ARM_APQ8064_H
+
+#include "qom/object.h"
+#include "hw/core/sysbus.h"
+#include "hw/intc/arm_gic.h"
+#include "hw/char/msm_uart_dm.h"
+#include "hw/timer/msm_kpss_timer.h"
+#include "hw/timer/msm_timetick.h"
+#include "hw/misc/msm_ssbi_pmic.h"
+#include "hw/misc/qcom_scm.h"
+#include "hw/misc/msm_kpss_acc.h"
+#include "hw/sd/qcom_sdcc.h"
+#include "hw/dma/qcom_bam.h"
+#include "target/arm/cpu.h"
+
+#define APQ8064_NUM_CPUS        4
+/*
+ * Shared peripheral interrupts; the QGIC2 has 288 lines in total. QNX
+ * startup also writes the registers of the 32 lines just past the count
+ * GICD_TYPER reports, whatever it is; those writes are ignored.
+ */
+#define APQ8064_NUM_SPI         256
+
+/* GSBI blocks that carry a UART_DM in this SoC's firmware tables. */
+#define APQ8064_NUM_GSBI_UARTS  6
+
+#define APQ8064_DDR_BASE        0x80000000ULL
+
+#define APQ8064_TIMETICK        0x00062000
+#define APQ8064_TIMETICK_HZ     32768
+#define APQ8064_SSBI_PM8921     0x00500000
+#define APQ8064_SSBI_PM8821     0x00c00000
+/* Not on the SoC: where the emulated TrustZone monitor lives. */
+#define APQ8064_SCM             0x0ff00000
+#define APQ8064_KPSS_ACC        0x02088000
+#define APQ8064_KPSS_STRIDE     0x10000
+#define APQ8064_SDC1            0x12400000
+#define APQ8064_SDC1_BAM        0x12402000
+#define APQ8064_SDC1_BAM_PIPES  6
+#define APQ8064_SDC1_IRQ        104
+#define APQ8064_SDC1_BAM_IRQ    98
+
+#define TYPE_APQ8064 "apq8064"
+OBJECT_DECLARE_SIMPLE_TYPE(APQ8064State, APQ8064)
+
+struct APQ8064State {
+    SysBusDevice parent_obj;
+
+    ARMCPU cpus[APQ8064_NUM_CPUS];
+    GICState gic;
+    MSMKpssTimerState timer;
+    MSMUartDMState uart[APQ8064_NUM_GSBI_UARTS];
+
+    QcomScmState scm;
+    MSMKpssAccState acc[APQ8064_NUM_CPUS];
+
+    uint64_t ram_size;
+    /* SDC1 carries the eMMC; boards attach the card to its "sd-bus". */
+    QcomSdccState sdc1;
+    QcomBamState sdc1_bam;
+
+    /* RPM stand-in: acknowledges requests rung on the APCS IPC doorbell. */
+    bool rpm;
+    MemoryRegion apcs_ipc;
+    uint8_t *rpm_ram;
+    qemu_irq rpm_ack_irq;
+};
+
+/* Index into APQ8064State::uart for each GSBI that has a UART_DM. */
+enum {
+    APQ8064_GSBI3_UART,
+    APQ8064_GSBI4_UART,
+    APQ8064_GSBI5_UART,
+    APQ8064_GSBI6_UART,
+    APQ8064_GSBI7_UART,
+    APQ8064_GSBI9_UART,
+};
+
+#endif

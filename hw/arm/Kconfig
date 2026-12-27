@@ -743,6 +743,27 @@ config MHI2_HARMAN
     default y
     depends on TEGRA30
     select MMX_IOC
+    select GLBRIDGE
+
+config APQ8064
+    bool
+    depends on TCG && ARM
+    select ARM_GIC
+    select MSM_UART_DM
+    select MSM_KPSS_TIMER
+    select MSM_SSBI_PMIC
+    select MSM_KPSS_ACC
+    select MSM_TIMETICK
+    select QCOM_SCM
+    select QCOM_SDCC
+    select UNIMP
+
+config MHI2Q
+    bool
+    default y
+    depends on TCG && ARM
+    select APQ8064
+    select GLBRIDGE
 
 config AXIADO_SOC
     bool

@@ -33,6 +33,8 @@ system_ss.add(when: 'CONFIG_XILINX', if_true: files('xilinx_timer.c'))
 specific_ss.add(when: 'CONFIG_IBEX', if_true: files('ibex_timer.c'))
 system_ss.add(when: 'CONFIG_SIFIVE_PWM', if_true: files('sifive_pwm.c'))
 system_ss.add(when: 'CONFIG_TEGRA30_TIMER', if_true: files('tegra30_timer.c'))
+system_ss.add(when: 'CONFIG_MSM_KPSS_TIMER', if_true: files('msm_kpss_timer.c'))
+system_ss.add(when: 'CONFIG_MSM_TIMETICK', if_true: files('msm_timetick.c'))
 
 system_ss.add(when: 'CONFIG_AVR_TIMER16', if_true: files('avr_timer16.c'))
 

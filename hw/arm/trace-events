@@ -96,3 +96,6 @@ z2_aer915_event(int8_t event, int8_t len) "i2c event =0x%x len=%d bytes"
 
 # bcm2838.c
 bcm2838_gic_set_irq(int irq, int level) "gic irq:%d lvl:%d"
+
+# apq8064.c
+apq8064_rpm_doorbell(uint64_t value, uint32_t ctx) "ipc 0x%" PRIx64 " req ctx 0x%x"

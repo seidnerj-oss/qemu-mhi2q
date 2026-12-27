@@ -254,6 +254,18 @@ config IOSB
 config XLNX_VERSAL_TRNG
     bool
 
+config MSM_KPSS_ACC
+    bool
+
+config QCOM_SCM
+    bool
+
+config GLBRIDGE
+    bool
+
+config MSM_SSBI_PMIC
+    bool
+
 config TEGRA30_APB_MISC
     bool
 

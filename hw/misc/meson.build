@@ -176,6 +176,10 @@ system_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa_ec.c'))
 # HPPA devices
 system_ss.add(when: 'CONFIG_LASI', if_true: files('lasi.c'))
 
+system_ss.add(when: 'CONFIG_MSM_SSBI_PMIC', if_true: files('msm_ssbi_pmic.c'))
+system_ss.add(when: 'CONFIG_MSM_KPSS_ACC', if_true: files('msm_kpss_acc.c'))
+system_ss.add(when: 'CONFIG_QCOM_SCM', if_true: files('qcom_scm.c'))
+system_ss.add(when: 'CONFIG_GLBRIDGE', if_true: files('glbridge.c'))
 system_ss.add(when: 'CONFIG_TEGRA30_APB_MISC', if_true: files('tegra30_apb_misc.c'))
 system_ss.add(when: 'CONFIG_TEGRA30_CLK', if_true: files('tegra30_clk.c'))
 system_ss.add(when: 'CONFIG_TEGRA30_PMC', if_true: files('tegra30_pmc.c'))

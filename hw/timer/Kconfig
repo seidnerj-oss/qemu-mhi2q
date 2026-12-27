@@ -68,5 +68,11 @@ config AVR_TIMER16
 
 config TEGRA30_TIMER
 
+config MSM_TIMETICK
+    bool
+
+config MSM_KPSS_TIMER
+    bool
+
 config HEX_QTIMER
     bool

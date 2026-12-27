@@ -2,6 +2,11 @@ config PL181
     bool
     select SD
 
+config QCOM_SDCC
+    bool
+    select SD
+    select QCOM_BAM
+
 config SSI_SD
     bool
     depends on SSI
