@@ -845,14 +845,25 @@ size_t qemu_get_host_physmem(void);
  * for the current thread.
  */
 #ifdef __APPLE__
+/*
+ * pthread_jit_write_protect_np() exists from macOS 11. A build with a
+ * lower deployment target imports it weakly, so on macOS 10.15 the symbol
+ * is missing and an unguarded call aborts the process. Only Apple silicon
+ * needs the toggle (MAP_JIT pages are W^X there), and that starts at
+ * macOS 11, so skipping it on older systems loses nothing.
+ */
 static inline void qemu_thread_jit_execute(void)
 {
-    pthread_jit_write_protect_np(true);
+    if (__builtin_available(macOS 11.0, *)) {
+        pthread_jit_write_protect_np(true);
+    }
 }
 
 static inline void qemu_thread_jit_write(void)
 {
-    pthread_jit_write_protect_np(false);
+    if (__builtin_available(macOS 11.0, *)) {
+        pthread_jit_write_protect_np(false);
+    }
 }
 #else
 static inline void qemu_thread_jit_write(void) {}
