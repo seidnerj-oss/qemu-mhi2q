@@ -551,6 +551,13 @@ Risks, highest first:
 - `tools/mhi2q/gl/build_guest.sh <out>`: the shim (`libEGL.so.1`,
   `libGLESv2.so.1`), `gltest.so` and `gltest-bundled.so` (client plus shim
   in one library) with Homebrew clang and lld.
+
+  **Size limit.** `libglbridge-small.so` takes the place of a file inside
+  the firmware's boot image, so it can't be larger than that file: 76,987
+  bytes in the tested firmware. The current build is 76,812 bytes, which
+  leaves 175. If it grows past the limit, `inject_gl_test.py` stops with
+  "library is N bytes, slot holds 76987". A different compiler version can
+  also change the size.
 - `tools/mhi2q/gl/inject_gl_test.py`: copy of prepared media that runs
   the bundled client from start_qcore.sh.
 - `tools/mhi2q/gl/with_glhost.py`: run QEMU with the host renderer on the
