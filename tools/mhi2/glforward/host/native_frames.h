@@ -26,12 +26,11 @@ static uint32_t native_frame_upload(uint32_t id,uint32_t width,uint32_t height)
     for(unsigned i=0;i<16;i++){
         struct NativeFrame *f=&native_frames[i];
         if(f->pixels&&f->id==id&&f->width==width&&f->height==height){
-            GLint alignment;
-            glGetIntegerv(GL_UNPACK_ALIGNMENT,&alignment);
-            glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+            GLint store[PIXEL_STORE_PARAMS];
+            pixel_store_tight(store);
             glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,width,height,0,
                          GL_RGBA,GL_UNSIGNED_BYTE,f->pixels);
-            glPixelStorei(GL_UNPACK_ALIGNMENT,alignment);
+            pixel_store_restore(store);
             f->used=++native_frame_clock;
             return 1;
         }

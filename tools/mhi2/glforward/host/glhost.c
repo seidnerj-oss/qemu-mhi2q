@@ -185,6 +185,7 @@ static GLuint bound_name(uint32_t id, void (*gen)(GLsizei, GLuint *))
 static int32_t i32(const uint8_t *p, int off) { int32_t v; memcpy(&v, p + off, 4); return v; }
 static uint32_t u32(const uint8_t *p, int off) { uint32_t v; memcpy(&v, p + off, 4); return v; }
 
+#include "pixel_store.h"
 #include "encoder.h"
 #include "video_decoder.h"
 #include "menu_texture.h"
@@ -200,7 +201,10 @@ static void dump_frame(const char *path)
     size_t n = (size_t)win_w * win_h;
     unsigned char *rgba = malloc(n * 4);
     if (!rgba) return;
+    GLint store[PIXEL_STORE_PARAMS];
+    pixel_store_tight(store);
     glReadPixels(0, 0, win_w, win_h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    pixel_store_restore(store);
     if (!strcmp(path,frame_path())) {
         display_rgba=realloc(display_rgba,n*4);
         if(display_rgba)memcpy(display_rgba,rgba,n*4);
@@ -450,8 +454,12 @@ static void trace_draw(unsigned op)
             glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &minf);
             GLuint tmp; glGenFramebuffers(1, &tmp); glBindFramebuffer(GL_FRAMEBUFFER, tmp);
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
-            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+                GLint store[PIXEL_STORE_PARAMS];
+                pixel_store_tight(store);
                 glReadPixels(w / 2, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, texel);
+                pixel_store_restore(store);
+            }
             glBindFramebuffer(GL_FRAMEBUFFER, saved_fbo); glDeleteFramebuffers(1, &tmp);
         }
         n = append(line, sizeof(line), n, " %s@%d=unit%d tex %d %dx%d min %x texel %02x%02x%02x%02x",
@@ -720,10 +728,9 @@ static void serve(int cfd)
         case 120: case 131: {
             size_t size=(size_t)u32(p,8)*u32(p,12)*4;
             unsigned char *pixels=calloc(1,size);if(!pixels)return;
-            GLint alignment;glGetIntegerv(GL_PACK_ALIGNMENT,&alignment);
-            glPixelStorei(GL_PACK_ALIGNMENT,1);
+            GLint store[PIXEL_STORE_PARAMS];pixel_store_tight(store);
             glReadPixels(i32(p,0),i32(p,4),i32(p,8),i32(p,12),GL_RGBA,GL_UNSIGNED_BYTE,pixels);
-            glPixelStorei(GL_PACK_ALIGNMENT,alignment);
+            pixel_store_restore(store);
             size_t done=0;
             while(done<size){ssize_t n=write(STDOUT_FILENO,pixels+done,size-done);
                 if(n<0&&errno==EINTR)continue;
@@ -914,7 +921,9 @@ static void serve(int cfd)
                          u32(p,24), u32(p,28), (sz && payload_holds(len, 36, sz)) ? (p + 36) : NULL); } break;
         case 53: select_texture_slot(u32(p,0)); glTexParameteri(tex_target(u32(p,0)), u32(p,4), i32(p,8)); break;
         case 54: glActiveTexture(u32(p,0)); blend->active_unit = u32(p,0) - GL_TEXTURE0; break;
-        case 55: glPixelStorei(u32(p,0), i32(p,4)); break;
+        case 55:
+            if (!pixel_store_known(u32(p,0))) { GUEST_DROP("glPixelStorei %#x\n", u32(p,0)); break; }
+            glPixelStorei(u32(p,0), i32(p,4)); break;
         case 56: { /* glTexSubImage2D {target,level,x,y,w,h,fmt,type,size,data} */
             uint32_t sz = u32(p,32);
             /* Unlike glTexImage2D, no data (sz 0) is no allocation-only form. */

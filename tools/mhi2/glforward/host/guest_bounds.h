@@ -8,6 +8,8 @@
 #ifndef GUEST_BOUNDS_H
 #define GUEST_BOUNDS_H
 
+#include "pixel_store.h"
+
 #define GUEST_DROP(...) do { static bool logged_; if (!logged_) { logged_ = true; \
     fprintf(stderr, "glhost: dropped " __VA_ARGS__); } } while (0)
 
@@ -15,18 +17,6 @@
 static bool payload_holds(uint32_t len, uint32_t offset, uint32_t n)
 {
     return (uint64_t)offset + n <= len;
-}
-
-/* GL_UNPACK_ROW_LENGTH and the skips exist from GLES 3; querying them on a
- * GLES 2 context would leave an error the guest reads with glGetError. */
-static bool gles3_context(void)
-{
-    static int gles3 = -1;
-    if (gles3 < 0) {
-        const char *version = (const char *)glGetString(GL_VERSION);
-        gles3 = version && !strncmp(version, "OpenGL ES 3", 11);
-    }
-    return gles3;
 }
 
 /* Bytes glTex(Sub)Image2D reads for a w x h image under the current

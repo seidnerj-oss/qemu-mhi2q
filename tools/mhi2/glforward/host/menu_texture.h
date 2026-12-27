@@ -197,7 +197,8 @@ static int menu_texture_upload(unsigned op, const uint8_t *p, unsigned len)
             pixels = expanded;
         }
     }
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    GLint store[PIXEL_STORE_PARAMS];
+    pixel_store_tight(store);
     if (op == 52)
         glTexImage2D(u32(p,0), i32(p,4), GL_RGBA, w, h, i32(p,20),
                      GL_RGBA, GL_UNSIGNED_BYTE, pixels);
@@ -205,7 +206,7 @@ static int menu_texture_upload(unsigned op, const uint8_t *p, unsigned len)
         glTexSubImage2D(u32(p,0), i32(p,4), i32(p,8), i32(p,12), w, h,
                         GL_RGBA, GL_UNSIGNED_BYTE, pixels);
     if (matched) menu_texture_register();
-    glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+    pixel_store_restore(store);
     free(expanded);
     return 1;
 }

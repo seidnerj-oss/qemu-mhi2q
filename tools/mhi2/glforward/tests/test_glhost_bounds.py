@@ -27,6 +27,7 @@ UNSIGNED_BYTE, FLOAT = 0x1401, 0x1406
 TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST = 0x0DE1, 0x2801, 0x2600
 RGB, RGBA = 0x1907, 0x1908
 UNPACK_ALIGNMENT, UNPACK_ROW_LENGTH, UNPACK_SKIP_ROWS = 0x0CF5, 0x0CF2, 0x0CF3
+PACK_SKIP_PIXELS = 0x0D04
 TRIANGLES, COLOR_BUFFER_BIT = 4, 0x4000
 
 VS = (b'attribute vec2 pos; varying vec2 uv;'
@@ -49,6 +50,8 @@ def words(*values):
 
 
 class GlhostTest(unittest.TestCase):
+    environment = {}
+
     @classmethod
     def setUpClass(cls):
         cls.exe = os.environ.get('MHI2_GLHOST')
@@ -66,8 +69,9 @@ class GlhostTest(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.log_path = Path(work.name) / 'glhost.log'
-        env = dict(os.environ, MHI2_GL_WINDOW=f'{SIZE}x{SIZE}',
-                   MHI2_GL_FRAME=str(Path(work.name) / 'frame.ppm'))
+        self.frame_path = Path(work.name) / 'frame.ppm'
+        env = dict(os.environ, MHI2_GL_WINDOW=f'{SIZE}x{SIZE}', **self.environment,
+                   MHI2_GL_FRAME=str(self.frame_path))
         with open(self.log_path, 'w') as log:
             self.host = subprocess.Popen([self.exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=log, env=env, cwd=work.name)
@@ -289,6 +293,66 @@ class ClientArrayDrawTest(GlhostTest):
         self.draw_buffered(0, 1, 2)
         self.assertEqual(self.pixel(), RED)
         self.assertNothingDropped()
+
+
+class PixelStoreTest(GlhostTest):
+    """glhost's own transfers ignore, and keep, the guest's pack and unpack state."""
+
+    def setUp(self):
+        super().setUp()
+        self.program(FS_TEXTURE)
+        self.vertex_buffer()
+        self.clear()
+
+    def pixel_store(self, name, value):
+        self.send(55, words(name, value))
+
+    def assertKept(self, name, value):
+        self.assertEqual(self.ask(104, words(name), 64)[:4], words(value))
+
+    def test_read_back(self):
+        """Skipped pixels would put the reply past the 4 bytes glhost allocates."""
+        self.pixel_store(PACK_SKIP_PIXELS, 4)
+        self.assertEqual(self.pixel(), BLUE)
+        self.assertKept(PACK_SKIP_PIXELS, 4)
+
+    def test_swapped_frame(self):
+        self.pixel_store(PACK_SKIP_PIXELS, 4)
+        self.send(5)
+        self.assertNoGlError()  # the reply comes after the frame is written
+        self.assertEqual(self.frame_path.read_bytes(), b'P6\n16 16\n255\n' + BLUE[:3] * SIZE * SIZE)
+        self.assertKept(PACK_SKIP_PIXELS, 4)
+
+    def test_stored_frame_upload(self):
+        frame = 7
+        stored = self.ask(131, words(0, 0, SIZE, SIZE, RGBA, UNSIGNED_BYTE, frame), SIZE * SIZE * 4)
+        self.assertEqual(stored, BLUE * SIZE * SIZE)
+        self.send(50, words(1, TEXTURE))
+        self.send(51, words(TEXTURE_2D, TEXTURE))
+        self.send(53, words(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST))
+        self.pixel_store(UNPACK_SKIP_ROWS, SIZE // 2)
+        self.assertEqual(self.ask(132, words(frame, SIZE, SIZE), 4), words(1))
+        self.assertKept(UNPACK_SKIP_ROWS, SIZE // 2)
+        self.send(3, struct.pack('<4f', 1, 0, 0, 1))
+        self.send(4, words(COLOR_BUFFER_BIT))
+        self.draw_arrays(3)
+        self.send(5)
+        self.assertNoGlError()
+        self.assertEqual(self.frame_path.read_bytes()[-SIZE * SIZE * 3:], BLUE[:3] * SIZE * SIZE)
+
+
+class Gles2PixelStoreTest(GlhostTest):
+    """An extension can give a GLES 2 context parameters glhost does not track."""
+    environment = {'MESA_GLES_VERSION_OVERRIDE': '2.0'}
+
+    def test_only_the_alignments_are_set(self):
+        self.send(55, words(UNPACK_ALIGNMENT, 1))
+        self.assertEqual(self.ask(104, words(UNPACK_ALIGNMENT), 64)[:4], words(1))
+        self.assertIn('OpenGL ES 2.0', self.log_path.read_text())
+        self.assertNothingDropped()
+        self.send(55, words(UNPACK_ROW_LENGTH, 32))
+        self.assertNoGlError()
+        self.assertDropped('glPixelStorei')
 
 
 class BufferDataTest(GlhostTest):
