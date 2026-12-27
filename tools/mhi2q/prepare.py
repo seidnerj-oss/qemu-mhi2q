@@ -285,6 +285,13 @@ def main():
                          'partition in its local SQLite file, so '
                          'DSIPersistence registers and the HMI starts. '
                          'Never use for a device.')
+    ap.add_argument('--emu-no-ooc-wait', action='store_true',
+                    help='emulator-only BYPASS for the missing OOC alone: '
+                         'the service manager uses on_startup_normal without '
+                         'waiting for OOC, and persistence keeps its RCC '
+                         'backend (for runs with an RCC peer such as '
+                         'tools/mhi2/rcc_peer.py). Part of --emu-no-rcc. '
+                         'Never use for a device.')
     ap.add_argument('--emu-car-coding', action='store_true',
                     help='emulator-only BYPASS for the missing car coding: '
                          'lsd.sh stores an A4 B9 Limousine coding in '
@@ -321,6 +328,8 @@ def main():
                          'this order. Never use for a device.')
     args = ap.parse_args()
     edits = [load_edit(spec) for spec in args.emu_edit]
+    if args.emu_no_ooc_wait and args.emu_no_rcc:
+        raise SystemExit('--emu-no-rcc already includes --emu-no-ooc-wait')
     if args.emu_sd_slots and args.emu_no_sdcc_slots:
         raise SystemExit('--emu-sd-slots and --emu-no-sdcc-slots both set '
                          'the SD slot drivers; pick one')
@@ -372,13 +381,20 @@ def main():
         print(f'--emu-no-emmc-temp: patched disk offset 0x{no_temp:x}')
 
     no_rcc = None
-    if args.emu_no_rcc:
+    no_ooc = None
+    if args.emu_no_rcc or args.emu_no_ooc_wait:
         system = next((first, last) for _, n, first, last, _ in table
                       if n == 'system')
-        no_rcc = emu_no_rcc.patch_disk(
-            disk, system[0] * SECTOR, (system[1] - system[0] + 1) * SECTOR)
-        print('--emu-no-rcc: patched disk offsets ' +
-              ', '.join(f'0x{o:x}' for o in no_rcc))
+        flag = '--emu-no-rcc' if args.emu_no_rcc else '--emu-no-ooc-wait'
+        patched = emu_no_rcc.patch_disk(
+            disk, system[0] * SECTOR, (system[1] - system[0] + 1) * SECTOR,
+            emu_no_rcc.EDITS if args.emu_no_rcc else emu_no_rcc.OOC_EDITS)
+        if args.emu_no_rcc:
+            no_rcc = patched
+        else:
+            no_ooc = patched
+        print(f'{flag}: patched disk offsets ' +
+              ', '.join(f'0x{o:x}' for o in patched))
 
     car_coding = None
     if args.emu_car_coding:
@@ -435,6 +451,7 @@ def main():
         'emu_no_ioc_bypass': no_ioc is not None,
         'emu_no_emmc_temp_bypass': no_temp is not None,
         'emu_no_rcc_bypass': no_rcc is not None,
+        'emu_no_ooc_wait_bypass': no_ooc is not None,
         'emu_car_coding': (emu_car_coding.CODING.hex() if car_coding is not None
                            else None),
         'emu_no_sdcc_slots_bypass': no_sdcc is not None,

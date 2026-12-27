@@ -104,6 +104,9 @@ partition in the local SQLite file under /mnt/persist). With rpm=on,
 gets past persistence; it next stops on car coding (all zero) and
 `display_init()`.
 
+`--emu-no-ooc-wait` is the first half of `--emu-no-rcc` alone, for runs with
+the PCIe link and a stand-in for the RCC: see [PCIE.md](PCIE.md).
+
 `--emu-car-coding` (with `--emu-no-rcc`) is a BYPASS for the missing car
 coding: the HMI reads 25 bytes from persistence partition 28180695
 (DIAG_COD) key 1, which diagnostics writes on a unit. Unwritten, the HMI

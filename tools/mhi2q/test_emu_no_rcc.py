@@ -33,7 +33,7 @@ class EmuNoRccTest(unittest.TestCase):
     def test_patch_system(self):
         part = self.partition()
         size = len(part)
-        emu_no_rcc.patch_system(part)
+        emu_no_rcc.patch_system(part, emu_no_rcc.EDITS)
         self.assertEqual(len(part), size)
         start = 64
         dsi = parse(bytes(part[start:start + len(DSISTARTUP)]))
@@ -50,19 +50,36 @@ class EmuNoRccTest(unittest.TestCase):
             disk.write(b'\xff' * 512 + self.partition() + b'\xff' * 512)
             disk.flush()
             size = len(self.partition())
-            offsets = emu_no_rcc.patch_disk(disk.name, 512, size)
+            offsets = emu_no_rcc.patch_disk(disk.name, 512, size,
+                                           emu_no_rcc.EDITS)
             data = Path(disk.name).read_bytes()
             expect = self.partition()
-            emu_no_rcc.patch_system(expect)
+            emu_no_rcc.patch_system(expect, emu_no_rcc.EDITS)
             self.assertEqual(data[512:512 + size], bytes(expect))
             self.assertEqual(data[:512], b'\xff' * 512)
             self.assertEqual(len(offsets), len(emu_no_rcc.EDITS))
 
+    def test_ooc_only_keeps_rcc_persistence(self):
+        part = self.partition()
+        offsets = emu_no_rcc.patch_system(part, emu_no_rcc.OOC_EDITS)
+        self.assertEqual(len(offsets), len(emu_no_rcc.OOC_EDITS))
+        start = 64
+        dsi = parse(bytes(part[start:start + len(DSISTARTUP)]))
+        self.assertIs(dsi['wait_for_ooc'], False)
+        self.assertEqual(dsi['default_startup_mode'], 'on_startup_normal')
+        start += len(DSISTARTUP) + 64
+        self.assertEqual(bytes(part[start:start + len(PERSISTENCE)]),
+                         PERSISTENCE)
+        per = parse(PERSISTENCE)['P']
+        self.assertEqual(per['backends']['rcc'][0], 'asi.persistence')
+
     def test_refuses_missing_or_repeated(self):
         with self.assertRaises(SystemExit):
-            emu_no_rcc.patch_system(bytearray(b'nothing here'))
+            emu_no_rcc.patch_system(bytearray(b'nothing here'),
+                                    emu_no_rcc.EDITS)
         with self.assertRaises(SystemExit):
-            emu_no_rcc.patch_system(self.partition() * 2)
+            emu_no_rcc.patch_system(self.partition() * 2,
+                                    emu_no_rcc.EDITS)
 
 
 if __name__ == '__main__':
