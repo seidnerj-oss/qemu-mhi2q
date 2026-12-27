@@ -128,6 +128,9 @@ menu entries that need the ignition. `keypanel/build.sh <out dir> my.c` links
 more services into it (`keypanel/keypanel.h`). The change to one process per
 link with these services has run its host tests only, not a boot.
 
+`--emu-edit my_edit.py[=ARGUMENT]` applies edits of your own to the generated
+eMMC image; `prepare.py --help` describes the two functions it calls.
+
 `--emu-no-sdcc-slots` is a BYPASS for hardware the emulator does not
 model: startup.sh starts devb-sdmmc for the two SD card slots (sdio
 idx=1/2) and io-sdiorm for WLAN SDIO (SDCC4, 0x121C0000). The SD slot

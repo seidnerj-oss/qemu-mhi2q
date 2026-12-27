@@ -12,8 +12,23 @@ Writes, into the output directory:
   manifest.json  the partition table written and any diagnostic patch
 
 The package itself is never modified.
+
+--emu-edit takes your own edits as a Python file that defines one or both of:
+
+  stage(name, root, argument)
+      Called for each file system that is created empty (ols, navdb, ...),
+      by partition name. Write the files it should hold under root.
+  edit(disk, partitions, argument)
+      Called after the built-in edits. disk is the path of emmc.img, and
+      partitions maps each name to its (offset, size) in bytes. Edit the
+      image in place. What it returns goes into manifest.json.
+
+argument is the text after "=", or None. The module can import the emu_*
+modules next to this script.
 """
 import argparse
+import functools
+import importlib.util
 import json
 import shutil
 import struct
@@ -184,6 +199,45 @@ def write_gpt_disk(path, size_mib, parts):
             for i, n, first, last, _, size in layout]
 
 
+def load_edit(spec):
+    """Load MODULE[=ARGUMENT]; return (path, module, argument)."""
+    path, equals, argument = spec.partition('=')
+    found = importlib.util.spec_from_file_location(Path(path).stem, path)
+    if not found or not Path(path).is_file():
+        raise SystemExit(f'--emu-edit: {path} is not a Python file')
+    module = importlib.util.module_from_spec(found)
+    found.loader.exec_module(module)
+    if not hasattr(module, 'stage') and not hasattr(module, 'edit'):
+        raise SystemExit(f'--emu-edit: {path} defines neither stage() nor '
+                         'edit()')
+    return path, module, argument if equals else None
+
+
+def edit_fills(edits, keypanel):
+    """Return resolve()'s fills: the key panel's files, then each stage()."""
+    def fill(name, root):
+        if name == 'ols' and keypanel:
+            emu_keypanel.stage(root, keypanel)
+        for _, module, argument in edits:
+            if hasattr(module, 'stage'):
+                module.stage(name, Path(root), argument)
+    return {entry[0]: functools.partial(fill, entry[0])
+            for entry in LAYOUT if len(entry) == 2}
+
+
+def run_edits(edits, disk, table):
+    """Call each edit(); return the manifest's list of edits."""
+    partitions = {name: (first * SECTOR, (last - first + 1) * SECTOR)
+                  for _, name, first, last, _ in table}
+    done = []
+    for path, module, argument in edits:
+        result = (module.edit(disk, partitions, argument)
+                  if hasattr(module, 'edit') else None)
+        print(f'--emu-edit: {path}: {result}')
+        done.append({'module': path, 'argument': argument, 'result': result})
+    return done
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawTextHelpFormatter)
@@ -252,7 +306,13 @@ def main():
                          'keypanel/build.sh; it goes on the ols partition '
                          'and the service manager starts it. Needs '
                          '--emu-no-rcc. Never use for a device.')
+    ap.add_argument('--emu-edit', action='append', default=[],
+                    metavar='MODULE[=ARGUMENT]',
+                    help='emulator-only: apply your own edits from a Python '
+                         'file (see above). Repeat it for more; they run in '
+                         'this order. Never use for a device.')
     args = ap.parse_args()
+    edits = [load_edit(spec) for spec in args.emu_edit]
     if args.emu_keypanel and not args.emu_no_rcc:
         raise SystemExit('--emu-keypanel needs --emu-no-rcc')
     if args.emmc_mib <= 0 or args.emmc_mib & (args.emmc_mib - 1):
@@ -265,11 +325,8 @@ def main():
 
     disk = args.output / 'emmc.img'
     with tempfile.TemporaryDirectory() as work:
-        fills = {}
-        if args.emu_keypanel:
-            fills['ols'] = lambda root: emu_keypanel.stage(root,
-                                                           args.emu_keypanel)
-        parts = resolve(LAYOUT, mmx, args.variant, Path(work), fills)
+        parts = resolve(LAYOUT, mmx, args.variant, Path(work),
+                        edit_fills(edits, args.emu_keypanel))
         table = write_gpt_disk(disk, args.emmc_mib, parts)
 
     map_wait = None
@@ -338,6 +395,8 @@ def main():
         print(f'--emu-keypanel: provider on ols, startup entry at disk '
               f'offset 0x{keypanel:x}')
 
+    edited = run_edits(edits, disk, table)
+
     if args.bct:
         shutil.copyfile(args.bct, args.output / 'bct.bin')
 
@@ -359,6 +418,7 @@ def main():
         'emu_no_sdcc_slots_bypass': no_sdcc is not None,
         'emu_keypanel': (str(args.emu_keypanel) if keypanel is not None
                          else None),
+        'emu_edits': edited,
     }
     (args.output / 'manifest.json').write_text(
         json.dumps(manifest, indent=2) + '\n')
