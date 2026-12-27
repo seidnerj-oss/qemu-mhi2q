@@ -42,6 +42,7 @@ typedef struct MHI2QMachineState {
     uint32_t hw_platform;
     uint32_t platform_version;
     bool rpm;
+    bool rcc;
 } MHI2QMachineState;
 
 /*
@@ -220,6 +221,7 @@ static void mhi2q_init(MachineState *machine)
     object_property_add_child(OBJECT(machine), "soc", OBJECT(ms->soc));
     qdev_prop_set_uint64(DEVICE(ms->soc), "ram-size", machine->ram_size);
     qdev_prop_set_bit(DEVICE(ms->soc), "rpm", ms->rpm);
+    qdev_prop_set_bit(DEVICE(ms->soc), "pcie", ms->rcc);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(ms->soc), &error_fatal);
 
     memory_region_add_subregion(get_system_memory(), APQ8064_DDR_BASE,
@@ -291,6 +293,16 @@ static void mhi2q_set_rpm(Object *obj, bool value, Error **errp)
     ((MHI2QMachineState *)obj)->rpm = value;
 }
 
+static bool mhi2q_get_rcc(Object *obj, Error **errp)
+{
+    return ((MHI2QMachineState *)obj)->rcc;
+}
+
+static void mhi2q_set_rcc(Object *obj, bool value, Error **errp)
+{
+    ((MHI2QMachineState *)obj)->rcc = value;
+}
+
 static void mhi2q_machine_init(MachineClass *mc)
 {
     static const char * const valid_cpu_types[] = {
@@ -318,6 +330,11 @@ static void mhi2q_machine_init(MachineClass *mc)
     object_class_property_set_description(OBJECT_CLASS(mc), "rpm",
         "Acknowledge RPM requests so qcore serves /dev/npa (default off; "
         "the eMMC driver then hangs on PMIC GPIO)");
+    object_class_property_add_bool(OBJECT_CLASS(mc), "rcc",
+                                   mhi2q_get_rcc, mhi2q_set_rcc);
+    object_class_property_set_description(OBJECT_CLASS(mc), "rcc",
+        "PCIe root complex with the RCC companion endpoint (-nic, "
+        "-chardev id=rcceth/mostvideo as on mhi2; default off)");
     mc->desc = "Harman MHI2Q head unit (Qualcomm APQ8064)";
     mc->init = mhi2q_init;
     mc->min_cpus = APQ8064_NUM_CPUS;

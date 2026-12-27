@@ -27,6 +27,7 @@ config PL110
 
 config TEGRA30_DC
     bool
+    select MHI2_RCC_EP
 
 config IMX6UL_LCDIF
     bool

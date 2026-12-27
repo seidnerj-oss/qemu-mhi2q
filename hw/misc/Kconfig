@@ -260,6 +260,13 @@ config MSM_KPSS_ACC
 config QCOM_SCM
     bool
 
+config MHI2_RCC_EP
+    bool
+
+config APQ8064_PCIE
+    bool
+    select MHI2_RCC_EP
+
 config GLBRIDGE
     bool
 

@@ -39,8 +39,11 @@
 #define APQ8064_TIMETICK_HZ     6750000
 #define APQ8064_SSBI_PM8921     0x00500000
 #define APQ8064_SSBI_PM8821     0x00c00000
-/* Not on the SoC: where the emulated TrustZone monitor lives. */
-#define APQ8064_SCM             0x0ff00000
+/*
+ * Not on the SoC: where the emulated TrustZone monitor lives. A hole below
+ * DDR, clear of the PCIe AXI window (0x08000000-0x0fffffff).
+ */
+#define APQ8064_SCM             0x7ff00000
 #define APQ8064_KPSS_ACC        0x02088000
 #define APQ8064_KPSS_STRIDE     0x10000
 #define APQ8064_SDC1            0x12400000
@@ -99,6 +102,9 @@ struct APQ8064State {
     MemoryRegion apcs_ipc;
     uint8_t *rpm_ram;
     qemu_irq rpm_ack_irq;
+
+    /* PCIe root complex with the RCC endpoint on its link. */
+    bool pcie;
 };
 
 /* Index into APQ8064State::uart for each GSBI that has a UART_DM. */

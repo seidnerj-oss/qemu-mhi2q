@@ -25,6 +25,8 @@
 #include "hw/arm/apq8064.h"
 #include "target/arm/cpregs.h"
 #include "hw/core/irq.h"
+#include "hw/misc/apq8064_pcie.h"
+#include "net/net.h"
 #include "trace.h"
 
 /* Krait 300 r1p0, as reported by APQ8064 parts. UNVERIFIED for this board. */
@@ -531,6 +533,26 @@ static void apq8064_realize(DeviceState *dev, Error **errp)
                                     &s->apcs_ipc);
     }
 
+    /*
+     * Opt-in PCIe root complex. Its link carries the RCC companion (TI
+     * 104c:b800); the DWC MSI controller interrupts on SPI 238.
+     */
+    if (s->pcie) {
+        DeviceState *pcie = qdev_new(TYPE_APQ8064_PCIE);
+        SysBusDevice *sbd = SYS_BUS_DEVICE(pcie);
+
+        object_property_add_child(OBJECT(dev), "pcie-rc", OBJECT(pcie));
+        qemu_configure_nic_device(pcie, false, NULL);
+        if (!sysbus_realize_and_unref(sbd, errp)) {
+            return;
+        }
+        sysbus_mmio_map(sbd, 0, APQ8064_PCIE_DBI);
+        sysbus_mmio_map(sbd, 1, APQ8064_PCIE_ELBI);
+        sysbus_mmio_map(sbd, 2, APQ8064_PCIE_PARF);
+        sysbus_mmio_map(sbd, 3, APQ8064_PCIE_AXI);
+        sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(gic, APQ8064_PCIE_MSI_SPI));
+    }
+
     /* Everything below DDR that has no model yet: log accesses. */
     create_unimplemented_device("apq8064-unimplemented", 0,
                                 APQ8064_DDR_BASE);
@@ -541,6 +563,8 @@ static const Property apq8064_properties[] = {
     DEFINE_PROP_UINT64("ram-size", APQ8064State, ram_size, 0),
     /* Acknowledge RPM requests rung on the APCS IPC doorbell. */
     DEFINE_PROP_BOOL("rpm", APQ8064State, rpm, false),
+    /* PCIe root complex and the RCC endpoint behind it. */
+    DEFINE_PROP_BOOL("pcie", APQ8064State, pcie, false),
 };
 
 static void apq8064_class_init(ObjectClass *oc, const void *data)

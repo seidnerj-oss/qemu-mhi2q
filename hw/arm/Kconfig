@@ -756,6 +756,7 @@ config APQ8064
     select MSM_TIMETICK
     select QCOM_SCM
     select QCOM_SDCC
+    select APQ8064_PCIE
     select UNIMP
 
 config MHI2_AU491

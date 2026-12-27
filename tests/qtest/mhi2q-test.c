@@ -102,7 +102,7 @@
 #define DESC_FLAG_INT   (1 << 15)
 
 #define TIMETICK        0x00062000
-#define SCM             0x0ff00000
+#define SCM             0x7ff00000
 #define SCM_ARGS        0x100
 #define SCM_RES         0x120
 #define KPSS_ACC_CPU1   0x02098000
