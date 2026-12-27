@@ -36,6 +36,8 @@
 #include "qapi/error.h"
 #include "qemu/error-report.h"
 #include "qemu/module.h"
+#include "qemu/timer.h"
+#include "qemu/bswap.h"
 #include "system/address-spaces.h"
 
 #define GLBRIDGE_MAGIC          0x474c4252
@@ -93,10 +95,39 @@ static gboolean glbridge_writable(void *unused, GIOCondition condition,
     return G_SOURCE_REMOVE;
 }
 
+static int64_t glbridge_now(void)
+{
+    return qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+}
+
+/*
+ * The first chunk sent under a lock starts with the record header
+ * {119, 8, pid, context, op, length}.
+ */
+static void glbridge_note_header(GLBridgeState *s, const uint8_t *data,
+                                 unsigned length)
+{
+    if (!s->debug || !s->want_header || length < 24) {
+        return;
+    }
+    s->want_header = false;
+    s->holder_pid = ldl_le_p(data + 8);
+    s->holder_op = ldl_le_p(data + 16);
+}
+
 static void glbridge_queue(GLBridgeState *s, const uint8_t *data,
                            unsigned length)
 {
     unsigned tail, first;
+
+    glbridge_note_header(s, data, length);
+    if (s->debug && s->tx_count + length > s->tx_high + 4 * MiB) {
+        s->tx_high = s->tx_count + length;
+        fprintf(stderr, "glbridge: %" PRId64 " TX backlog %u bytes\n",
+                glbridge_now() / 1000000, s->tx_high);
+    } else if (s->debug && s->tx_count + length < s->tx_high / 2) {
+        s->tx_high = 0;
+    }
 
     if (length > GLBRIDGE_TX_BYTES - s->tx_count) {
         error_report("glbridge: TX exceeds reserved record capacity");
@@ -171,6 +202,29 @@ static uint64_t glbridge_read(void *opaque, hwaddr addr, unsigned size)
         if (!held) {
             s->locked = true;
         }
+        if (s->debug) {
+            int64_t now = glbridge_now();
+            if (!held) {
+                if (s->rx_count) {
+                    fprintf(stderr, "glbridge: %" PRId64 " lock granted with "
+                            "%u stale RX bytes\n", now / 1000000, s->rx_count);
+                }
+                s->lock_ns = now;
+                s->want_header = true;
+                s->holder_pid = s->holder_op = 0;
+                s->busy_since_ns = 0;
+            } else if (!s->busy_since_ns) {
+                s->busy_since_ns = s->busy_logged_ns = now;
+            } else if (now - s->busy_logged_ns > NANOSECONDS_PER_SECOND) {
+                s->busy_logged_ns = now;
+                fprintf(stderr, "glbridge: %" PRId64 " lock busy for %" PRId64
+                        " ms: holder pid %u op %u held %" PRId64 " ms, "
+                        "TX %u, RX %u\n", now / 1000000,
+                        (now - s->busy_since_ns) / 1000000, s->holder_pid,
+                        s->holder_op, (now - s->lock_ns) / 1000000,
+                        s->tx_count, s->rx_count);
+            }
+        }
         return held;
     }
     case R_RX_AVAIL:
@@ -205,6 +259,15 @@ static void glbridge_write(void *opaque, hwaddr addr, uint64_t value,
     GLBridgeState *s = opaque;
 
     if (addr == R_LOCK) {
+        if (s->debug && s->locked) {
+            int64_t held = glbridge_now() - s->lock_ns;
+            if (held > 250 * 1000000LL) {
+                fprintf(stderr, "glbridge: %" PRId64 " pid %u op %u held the "
+                        "lock %" PRId64 " ms (TX %u, RX %u)\n",
+                        glbridge_now() / 1000000, s->holder_pid, s->holder_op,
+                        held / 1000000, s->tx_count, s->rx_count);
+            }
+        }
         s->locked = false;
     } else if (((addr == R_RX_DROP && value <= GLBRIDGE_TX_WINDOW) ||
                 addr == R_RX_DROP_ANY) && value <= s->rx_count) {
@@ -255,6 +318,7 @@ static void glbridge_realize(DeviceState *dev, Error **errp)
     s->bulk_tx = memory_region_get_ram_ptr(&s->ram);
     s->rx = s->bulk_tx + GLBRIDGE_BULK_BYTES;
     s->pending = g_malloc(GLBRIDGE_TX_BYTES);
+    s->debug = getenv("GLBRIDGE_DEBUG") != NULL;
     qemu_chr_fe_set_handlers(&s->chr, glbridge_can_receive, glbridge_receive,
                              glbridge_event, NULL, s, NULL, true);
 }

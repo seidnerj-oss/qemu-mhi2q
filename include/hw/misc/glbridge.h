@@ -42,6 +42,12 @@ struct GLBridgeState {
     uint8_t *pending;
     unsigned tx_head, tx_count;
     guint watch;
+
+    /* GLBRIDGE_DEBUG: who holds the record lock, and for how long. */
+    bool debug, want_header;
+    uint32_t holder_pid, holder_op;
+    int64_t lock_ns, busy_since_ns, busy_logged_ns;
+    unsigned tx_high;
 };
 
 /*

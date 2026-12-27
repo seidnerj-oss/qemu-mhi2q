@@ -292,6 +292,10 @@ carry the splash:
 Display 4 (WFD port 4) now shows the splash from the firmware's own
 display path, screen's software composition into its framebuffer.
 
+With `GLBRIDGE_DEBUG` set in QEMU's environment, the bridge device logs a
+record lock that stays busy for over 1 s or is held for over 250 ms, with the
+process and operation that hold it, and a growing transmit backlog.
+
 With `GLBRIDGE_TRACE` set in the guest environment, the stand-in logs WFD
 calls and the shim logs its surface, readback and post calls with the
 process ID (`glbridge: [pid] ...`, first 600).
