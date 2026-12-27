@@ -696,7 +696,10 @@ static void test_sdcc_pio_read(void)
     fixture_teardown(&f);
 }
 
-/* The RPM leaves the timetick running: 32768 Hz from reset. */
+/*
+ * The RPM leaves the timetick running from reset, at the 6.75 MHz the QNX
+ * syspage gives ClockCycles().
+ */
 static void test_timetick(void)
 {
     Fixture f;
@@ -706,7 +709,7 @@ static void test_timetick(void)
     g_assert_cmphex(qtest_readl(f.qts, TIMETICK + 0x08), ==, 1);
     before = qtest_readl(f.qts, TIMETICK + 0x04);
     qtest_clock_step(f.qts, 1000000000);
-    g_assert_cmpuint(qtest_readl(f.qts, TIMETICK + 0x04) - before, ==, 32768);
+    g_assert_cmpuint(qtest_readl(f.qts, TIMETICK + 0x04) - before, ==, 6750000);
     fixture_teardown(&f);
 }
 

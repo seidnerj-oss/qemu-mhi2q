@@ -435,7 +435,10 @@ static void apq8064_realize(DeviceState *dev, Error **errp)
 
     /*
      * Free-running timetick the RPM starts; startup and QNX drivers read
-     * it for delays. Its clock rate is UNVERIFIED (sleep clock assumed).
+     * it for delays, and it backs ClockCycles(). The rate is the one the
+     * QNX startup publishes in the syspage (qtime cycles_per_sec, 27 MHz
+     * / 4); a slower counter makes libc's nanospin calibration round to
+     * zero and nanospin() divide by it.
      */
     {
         DeviceState *tt = qdev_new(TYPE_MSM_TIMETICK);

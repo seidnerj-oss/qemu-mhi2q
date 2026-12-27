@@ -152,7 +152,7 @@ tools/mhi2q/test_emu_no_sdcc_slots.py`.
 | KPSS ACC | `msm-kpss-acc` at 0x02088000 + 0x10000 n | power-up sequence releases CPU n at its cold-boot address |
 | QGIC2 | `arm_gic` rev 2, 288 lines, dist 0x02000000, cpu 0x02002000 | startup also writes the 32 lines past the reported count; ignored |
 | KPSS timer | `msm-kpss-timer` at 0x0200A000 (banked) and 0x0208A000 + 0x10000 n | GPT0/1 32768 Hz, DGT 27 MHz / div; STS bit 8 = GPT0 enabled. PPIs 18/19/17 UNVERIFIED |
-| Timetick | `msm-timetick` at 0x00062000 | RPM's free-running counter, enabled from reset. 32768 Hz UNVERIFIED |
+| Timetick | `msm-timetick` at 0x00062000 | RPM's free-running counter, enabled from reset, 6.75 MHz: the rate the QNX startup puts in the syspage for ClockCycles() (qtime cycles_per_sec 6750000 << 32, read from the emulated guest). Not measured on hardware |
 | UART_DM | `msm-uart-dm` (v1.3) at GSBI3/4/5/6/7/9 + 0x40000 | serial 0 = GSBI4 console, serial 1 = GSBI3 IOC link; byte accesses allowed. IRQs not wired (unknown) |
 | SSBI | `msm-ssbi-pmic` at 0x500000 (PM8921) and 0xC00000 (PM8821) | PMIC is a byte register file |
 | EBI1 | register files at 0xA40000 / 0xD40000 | report RAM as two interleaved channels at 0x80000000 |
@@ -264,7 +264,7 @@ the firmware drivers and boot scripts.
 1. Which eMMC partition SBL reads the BCT (SMEM item 12) from.
 2. Interrupt numbers for the GSBI UARTs and the KPSS timers.
    `devc-sermsm8x60` and procnto need them.
-3. RAM size (2 GiB assumed), CPU MIDR, timetick clock rate, BAM pipe count.
+3. RAM size (2 GiB assumed), CPU MIDR, BAM pipe count.
 4. Real eMMC partition table: the package has no GPT (the bootloader blob
    holds no GPT header or UTF-16 partition names), so partition order and
    sizes are invented; contents of `startup_config`, `cust_info`, `CDT`.

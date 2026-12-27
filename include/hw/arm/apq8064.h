@@ -36,7 +36,7 @@
 #define APQ8064_DDR_BASE        0x80000000ULL
 
 #define APQ8064_TIMETICK        0x00062000
-#define APQ8064_TIMETICK_HZ     32768
+#define APQ8064_TIMETICK_HZ     6750000
 #define APQ8064_SSBI_PM8921     0x00500000
 #define APQ8064_SSBI_PM8821     0x00c00000
 /* Not on the SoC: where the emulated TrustZone monitor lives. */
