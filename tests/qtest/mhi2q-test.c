@@ -7,6 +7,7 @@
  */
 
 #include "qemu/osdep.h"
+#include <sys/un.h>
 #include "libqtest.h"
 #include "qemu/bswap.h"
 #include "qemu/units.h"
@@ -14,7 +15,13 @@
 #define UART_GSBI4      0x16340000
 #define UART_GSBI5      0x16440000
 #define UART_RXFS       0x50
+#define UART_DMRX       0x34
+#define UART_RX_SNAP    0x38
 #define SR_RXRDY        (1 << 0)
+#define SR_OVERRUN      (1 << 4)
+#define ISR_RXSTALE     (1 << 3)
+#define CR_RESET_STALE  0x80
+#define CR_STALE_ENABLE 0x500
 #define UART_SR         0x08
 #define UART_CR         0x10
 #define UART_MISR       0x10
@@ -275,6 +282,336 @@ static void test_uart_rx_gsbi5(void)
     unlink(out);
 }
 
+/* Start the machine with <data> queued on GSBI5's chardev input. */
+static void fixture_setup_gsbi5_input(Fixture *f, const uint8_t *data,
+                                      size_t len, char **in, char **out)
+{
+    g_autofree char *extra = NULL;
+    int fd;
+
+    fd = g_file_open_tmp("mhi2q-gsbi5-in-XXXXXX", in, NULL);
+    g_assert(fd >= 0);
+    g_assert(write(fd, data, len) == len);
+    close(fd);
+    fd = g_file_open_tmp("mhi2q-gsbi5-out-XXXXXX", out, NULL);
+    g_assert(fd >= 0);
+    close(fd);
+    extra = g_strdup_printf("-serial null "
+                            "-chardev file,id=kp,path=%s,input-path=%s "
+                            "-serial chardev:kp", *out, *in);
+    f->disk = NULL;
+    fixture_setup_args(f, extra);
+}
+
+static uint32_t uart_rx_count(QTestState *qts, uint32_t base)
+{
+    uint32_t rxfs = qtest_readl(qts, base + UART_RXFS);
+
+    /* Words: bits 0-6 (LSB) and 14-31 (MSB); bytes of a partial word: 7-9. */
+    return ((rxfs & 0x7f) | (rxfs >> 14 << 7)) * 4 + ((rxfs >> 7) & 7);
+}
+
+/*
+ * Input that arrives before the driver enables the stale event must still
+ * raise RXSTALE once it does (and when it re-arms with DMRX), or a driver
+ * that waits for that interrupt never reads it.
+ */
+static void test_uart_rx_stale_pending(void)
+{
+    Fixture f;
+    g_autofree char *in = NULL;
+    g_autofree char *out = NULL;
+    uint8_t data[64];
+    int i;
+
+    for (i = 0; i < sizeof(data); i++) {
+        data[i] = 'a' + i % 26;
+    }
+    fixture_setup_gsbi5_input(&f, data, sizeof(data), &in, &out);
+    for (i = 0; i < 1000 && uart_rx_count(f.qts, UART_GSBI5) < sizeof(data);
+         i++) {
+        qtest_clock_step(f.qts, 1000000);
+    }
+    g_assert_cmpuint(uart_rx_count(f.qts, UART_GSBI5), ==, sizeof(data));
+    g_assert_false(qtest_readl(f.qts, UART_GSBI5 + UART_ISR) & ISR_RXSTALE);
+    qtest_writel(f.qts, UART_GSBI5 + UART_IMR, ISR_RXSTALE);
+    g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_MISR), ==, 0);
+
+    qtest_writel(f.qts, UART_GSBI5 + UART_CR, CR_STALE_ENABLE);
+    g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_MISR), ==,
+                    ISR_RXSTALE);
+    g_assert_cmpuint(qtest_readl(f.qts, UART_GSBI5 + UART_RX_SNAP), ==,
+                     sizeof(data));
+
+    /* Re-arming with characters still waiting raises it again. */
+    qtest_writel(f.qts, UART_GSBI5 + UART_CR, CR_RESET_STALE);
+    g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_MISR), ==, 0);
+    qtest_writel(f.qts, UART_GSBI5 + UART_DMRX, 0xffffff);
+    g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_MISR), ==,
+                    ISR_RXSTALE);
+
+    /* Drained, re-arming leaves it clear. */
+    for (i = 0; i < sizeof(data); i += 4) {
+        g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_TF), ==,
+                        ldl_le_p(&data[i]));
+    }
+    qtest_writel(f.qts, UART_GSBI5 + UART_CR, CR_RESET_STALE);
+    qtest_writel(f.qts, UART_GSBI5 + UART_DMRX, 0xffffff);
+    qtest_writel(f.qts, UART_GSBI5 + UART_CR, CR_STALE_ENABLE);
+    g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_MISR), ==, 0);
+
+    fixture_teardown(&f);
+    unlink(in);
+    unlink(out);
+}
+
+/*
+ * Input beyond the 512-byte FIFO waits in the chardev instead of being
+ * dropped: the chardev delivers at host speed, so a burst a little over the
+ * FIFO (here one 516-byte relay frame) must reach the guest byte-exact once
+ * it reads, with no overrun.
+ */
+static void test_uart_rx_backpressure(void)
+{
+    Fixture f;
+    g_autofree char *in = NULL;
+    g_autofree char *out = NULL;
+    uint8_t data[516];
+    uint32_t got = 0;
+    int i;
+
+    for (i = 0; i < sizeof(data); i++) {
+        data[i] = i * 7 + (i >> 8);
+    }
+    fixture_setup_gsbi5_input(&f, data, sizeof(data), &in, &out);
+    for (i = 0; i < 1000 && uart_rx_count(f.qts, UART_GSBI5) < 512; i++) {
+        qtest_clock_step(f.qts, 1000000);
+    }
+    g_assert_cmpuint(uart_rx_count(f.qts, UART_GSBI5), ==, 512);
+    g_assert_false(qtest_readl(f.qts, UART_GSBI5 + UART_SR) & SR_OVERRUN);
+
+    /* Each RF read makes room; the held-back bytes follow in order. */
+    for (i = 0; i < 10000 && got < sizeof(data); i++) {
+        if (uart_rx_count(f.qts, UART_GSBI5) < 4) {
+            qtest_clock_step(f.qts, 1000000);
+            g_usleep(1000);
+            continue;
+        }
+        g_assert_false(qtest_readl(f.qts, UART_GSBI5 + UART_SR) & SR_OVERRUN);
+        g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_TF), ==,
+                        (uint32_t)ldl_le_p(&data[got]));
+        got += 4;
+    }
+    g_assert_cmpuint(got, ==, sizeof(data));
+    g_assert_false(qtest_readl(f.qts, UART_GSBI5 + UART_SR) & SR_RXRDY);
+
+    fixture_teardown(&f);
+    unlink(in);
+    unlink(out);
+}
+
+/* Start the machine with GSBI5 on a unix socket; return the connected peer. */
+static int fixture_setup_gsbi5_socket(Fixture *f, char **path)
+{
+    g_autofree char *extra = NULL;
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    int fd, i;
+
+    *path = g_strdup_printf("/tmp/mhi2q-kp-%d.sock", getpid());
+    unlink(*path);
+    extra = g_strdup_printf("-serial null "
+                            "-chardev socket,id=kp,path=%s,server=on,wait=off "
+                            "-serial chardev:kp", *path);
+    f->disk = NULL;
+    fixture_setup_args(f, extra);
+    g_strlcpy(addr.sun_path, *path, sizeof(addr.sun_path));
+    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    g_assert(fd >= 0);
+    for (i = 0; i < 100 &&
+         connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0; i++) {
+        g_usleep(10000);
+    }
+    g_assert_cmpint(i, <, 100);
+    return fd;
+}
+
+static void uart_wait_rx_count(QTestState *qts, uint32_t base, uint32_t n)
+{
+    for (int i = 0; i < 1000 && uart_rx_count(qts, base) < n; i++) {
+        qtest_clock_step(qts, 1000000);
+        g_usleep(1000);
+    }
+    g_assert_cmpuint(uart_rx_count(qts, base), ==, n);
+}
+
+/*
+ * A stale event ends the transfer: the driver reads RX_TOTAL_SNAP
+ * characters, the last word holding only the 1-3 tail characters.
+ * Characters that arrive while it reads must start a new word, not be
+ * packed into the tail word and lost.
+ */
+static void test_uart_rx_stale_tail_word(void)
+{
+    Fixture f;
+    g_autofree char *path = NULL;
+    int fd;
+
+    fd = fixture_setup_gsbi5_socket(&f, &path);
+    qtest_writel(f.qts, UART_GSBI5 + UART_IMR, ISR_RXSTALE);
+    qtest_writel(f.qts, UART_GSBI5 + UART_DMRX, 0x100);
+    qtest_writel(f.qts, UART_GSBI5 + UART_CR, CR_STALE_ENABLE);
+    g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_MISR), ==, 0);
+
+    g_assert_cmpint(write(fd, "ABCDE", 5), ==, 5);
+    uart_wait_rx_count(f.qts, UART_GSBI5, 5);
+    g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_MISR), ==,
+                    ISR_RXSTALE);
+    g_assert_cmpuint(qtest_readl(f.qts, UART_GSBI5 + UART_RX_SNAP), ==, 5);
+    g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_TF), ==,
+                    ldl_le_p("ABCD"));
+
+    /* More input while the driver is between its two RF reads. */
+    g_assert_cmpint(write(fd, "fgh", 3), ==, 3);
+    uart_wait_rx_count(f.qts, UART_GSBI5, 4);
+    g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_TF), ==, 'E');
+    g_assert_cmpuint(uart_rx_count(f.qts, UART_GSBI5), ==, 3);
+
+    /* The driver's re-arm reports the new characters as the next transfer. */
+    qtest_writel(f.qts, UART_GSBI5 + UART_CR, CR_RESET_STALE);
+    qtest_writel(f.qts, UART_GSBI5 + UART_DMRX, 0x100);
+    qtest_writel(f.qts, UART_GSBI5 + UART_CR, CR_STALE_ENABLE);
+    g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_MISR), ==,
+                    ISR_RXSTALE);
+    g_assert_cmpuint(qtest_readl(f.qts, UART_GSBI5 + UART_RX_SNAP), ==, 3);
+    g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_TF), ==,
+                    'f' | 'g' << 8 | 'h' << 16);
+    g_assert_false(qtest_readl(f.qts, UART_GSBI5 + UART_SR) & SR_RXRDY);
+
+    close(fd);
+    fixture_teardown(&f);
+    unlink(path);
+}
+
+/*
+ * A transfer ends at the count armed in DMRX: the QNX driver arms 256 and
+ * reads RX_TOTAL_SNAP / 4 words, so the snapshot must not exceed DMRX.
+ * The rest is the next transfer, reported when the driver re-arms.
+ */
+static void test_uart_rx_dmrx_transfer(void)
+{
+    Fixture f;
+    g_autofree char *path = NULL;
+    uint8_t data[300];
+    int fd, i;
+
+    for (i = 0; i < sizeof(data); i++) {
+        data[i] = i * 5 + 1;
+    }
+    fd = fixture_setup_gsbi5_socket(&f, &path);
+    qtest_writel(f.qts, UART_GSBI5 + UART_IMR, ISR_RXSTALE);
+    qtest_writel(f.qts, UART_GSBI5 + UART_DMRX, 0x100);
+    g_assert_cmpint(write(fd, data, sizeof(data)), ==, sizeof(data));
+    uart_wait_rx_count(f.qts, UART_GSBI5, sizeof(data));
+
+    qtest_writel(f.qts, UART_GSBI5 + UART_CR, CR_STALE_ENABLE);
+    g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_MISR), ==,
+                    ISR_RXSTALE);
+    g_assert_cmpuint(qtest_readl(f.qts, UART_GSBI5 + UART_RX_SNAP), ==, 0x100);
+    for (i = 0; i < 0x100; i += 4) {
+        g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_TF), ==,
+                        (uint32_t)ldl_le_p(&data[i]));
+    }
+
+    qtest_writel(f.qts, UART_GSBI5 + UART_CR, CR_RESET_STALE);
+    qtest_writel(f.qts, UART_GSBI5 + UART_DMRX, 0x100);
+    g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_MISR), ==,
+                    ISR_RXSTALE);
+    g_assert_cmpuint(qtest_readl(f.qts, UART_GSBI5 + UART_RX_SNAP), ==,
+                     sizeof(data) - 0x100);
+    for (i = 0x100; i < sizeof(data); i += 4) {
+        g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_TF), ==,
+                        (uint32_t)ldl_le_p(&data[i]));
+    }
+    g_assert_false(qtest_readl(f.qts, UART_GSBI5 + UART_SR) & SR_RXRDY);
+
+    close(fd);
+    fixture_teardown(&f);
+    unlink(path);
+}
+
+#define GICD_ISPENDR(n) (0x02000200 + 4 * (n))
+#define GICD_ICPENDR(n) (0x02000280 + 4 * (n))
+#define GICD_ICFGR(n)   (0x02000c00 + 4 * (n))
+#define GICD_ITARGETSR(n) (0x02000800 + (n))
+#define GSBI5_GIC_IRQ   (32 + 154)
+
+static bool gic_pending(QTestState *qts, int irq)
+{
+    return qtest_readl(qts, GICD_ISPENDR(irq / 32)) &
+           (1u << (irq % 32));
+}
+
+static void gic_clear_pending(QTestState *qts, int irq)
+{
+    qtest_writel(qts, GICD_ICPENDR(irq / 32), 1u << (irq % 32));
+    g_assert_false(gic_pending(qts, irq));
+}
+
+/*
+ * The guest configures the UART interrupts edge-triggered. A cause that
+ * appears while another one already holds the line high (TX_READY from the
+ * TX path, then RXSTALE for new input) must still reach the GIC as an
+ * edge, or the RX handler never runs again.
+ */
+static void test_uart_irq_edge_per_cause(void)
+{
+    Fixture f;
+    g_autofree char *path = NULL;
+    uint32_t cfg;
+    int fd, irq = GSBI5_GIC_IRQ;
+
+    fd = fixture_setup_gsbi5_socket(&f, &path);
+    cfg = qtest_readl(f.qts, GICD_ICFGR(irq / 16));
+    qtest_writel(f.qts, GICD_ICFGR(irq / 16),
+                 cfg | 2u << (irq % 16 * 2));
+    qtest_writeb(f.qts, GICD_ITARGETSR(irq), 1);
+    qtest_writel(f.qts, UART_GSBI5 + UART_IMR, ISR_RXSTALE | ISR_TX_READY);
+    qtest_writel(f.qts, UART_GSBI5 + UART_DMRX, 0x100);
+    qtest_writel(f.qts, UART_GSBI5 + UART_CR, CR_STALE_ENABLE);
+    g_assert_false(gic_pending(f.qts, irq));
+
+    g_assert_cmpint(write(fd, "ABCD", 4), ==, 4);
+    uart_wait_rx_count(f.qts, UART_GSBI5, 4);
+    g_assert_true(gic_pending(f.qts, irq));
+    gic_clear_pending(f.qts, irq);
+
+    /* TX completes while RXSTALE still holds the line. */
+    qtest_writel(f.qts, UART_GSBI5 + UART_NCF_TX, 1);
+    qtest_writel(f.qts, UART_GSBI5 + UART_TF, 'x');
+    g_assert_true(gic_pending(f.qts, irq));
+    gic_clear_pending(f.qts, irq);
+
+    /* The RX handler drains and re-arms; TX_READY keeps the line high. */
+    g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_TF), ==,
+                    ldl_le_p("ABCD"));
+    qtest_writel(f.qts, UART_GSBI5 + UART_CR, CR_RESET_STALE);
+    qtest_writel(f.qts, UART_GSBI5 + UART_DMRX, 0x100);
+    qtest_writel(f.qts, UART_GSBI5 + UART_CR, CR_STALE_ENABLE);
+    g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_MISR), ==,
+                    ISR_TX_READY);
+
+    /* New input must give a new edge although the line never dropped. */
+    g_assert_cmpint(write(fd, "EFGH", 4), ==, 4);
+    uart_wait_rx_count(f.qts, UART_GSBI5, 4);
+    g_assert_cmphex(qtest_readl(f.qts, UART_GSBI5 + UART_MISR), ==,
+                    ISR_RXSTALE | ISR_TX_READY);
+    g_assert_true(gic_pending(f.qts, irq));
+
+    close(fd);
+    fixture_teardown(&f);
+    unlink(path);
+}
+
 static void test_kpss_dgt(void)
 {
     Fixture f;
@@ -450,10 +787,6 @@ static void test_rpm_supported(void)
 
 #define RPM_CTRL        (RPM_MSG_RAM + 0x400)
 #define APCS_IPC        0x02011008
-#define GICD_ISPENDR(n) (0x02000200 + 4 * (n))
-#define GICD_ICPENDR(n) (0x02000280 + 4 * (n))
-#define GICD_ICFGR(n)   (0x02000c00 + 4 * (n))
-#define GICD_ITARGETSR(n) (0x02000800 + (n))
 #define RPM_ACK_GIC_ID  51
 
 static bool rpm_ack_pending(QTestState *qts)
@@ -849,6 +1182,14 @@ int main(int argc, char **argv)
     qtest_add_func("/mhi2q/uart/tx", test_uart_tx);
     qtest_add_func("/mhi2q/uart/tx-output", test_uart_tx_output);
     qtest_add_func("/mhi2q/uart/rx-gsbi5", test_uart_rx_gsbi5);
+    qtest_add_func("/mhi2q/uart/rx-stale-pending", test_uart_rx_stale_pending);
+    qtest_add_func("/mhi2q/uart/rx-backpressure", test_uart_rx_backpressure);
+    qtest_add_func("/mhi2q/uart/rx-stale-tail-word",
+                   test_uart_rx_stale_tail_word);
+    qtest_add_func("/mhi2q/uart/rx-dmrx-transfer",
+                   test_uart_rx_dmrx_transfer);
+    qtest_add_func("/mhi2q/uart/irq-edge-per-cause",
+                   test_uart_irq_edge_per_cause);
     qtest_add_func("/mhi2q/kpss-timer/dgt", test_kpss_dgt);
     qtest_add_func("/mhi2q/kpss-timer/gpt-clear-on-match",
                    test_kpss_gpt_clear_on_match);

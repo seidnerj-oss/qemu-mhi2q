@@ -30,9 +30,11 @@ struct MSMUartDMState {
     uint32_t tx_remaining;
     uint32_t rx_snap;
     bool rx_enabled, tx_enabled, stale_enabled;
+    uint32_t irq_causes;    /* ISR & IMR as last driven on the line */
 
     uint8_t rx_fifo[MSM_UART_DM_FIFO_SIZE];
     uint32_t rx_head, rx_count;
+    uint32_t rx_flushed;    /* stale-flushed characters not yet read */
 };
 
 #endif

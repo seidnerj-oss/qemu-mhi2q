@@ -134,7 +134,7 @@ and file write failed with ENOSPC (core dumps, error logs, systracker).
 `tools/mhi2/qnx6_image.py` now sizes the bitmap for the whole partition,
 and ota is 512 MiB (the unit's size is UNVERIFIED).
 
-Tests: `tests/qtest/mhi2q-test.c`, 17 cases (UART_DM, KPSS timer and STS,
+Tests: `tests/qtest/mhi2q-test.c`, 27 cases (UART_DM, KPSS timer and STS,
 SSBI PMIC, EBI1, timetick, SCM call, ACC, SMEM socinfo and BCT, SFPB
 mutex, BAM registers, SDCC DMA reads including a read that waits for
 descriptors, FIFO read, DATALENGTH width, eMMC OCR and R1b PROGDONE), and
@@ -153,7 +153,7 @@ tools/mhi2q/test_emu_no_sdcc_slots.py`.
 | QGIC2 | `arm_gic` rev 2, 288 lines, dist 0x02000000, cpu 0x02002000 | startup also writes the 32 lines past the reported count; ignored |
 | KPSS timer | `msm-kpss-timer` at 0x0200A000 (banked) and 0x0208A000 + 0x10000 n | GPT0/1 32768 Hz, DGT 27 MHz / div; STS bit 8 = GPT0 enabled. PPIs 18/19/17 UNVERIFIED |
 | Timetick | `msm-timetick` at 0x00062000 | RPM's free-running counter, enabled from reset, 6.75 MHz: the rate the QNX startup puts in the syspage for ClockCycles() (qtime cycles_per_sec 6750000 << 32, read from the emulated guest). Not measured on hardware |
-| UART_DM | `msm-uart-dm` (v1.3) at GSBI3/4/5/6/7/9 + 0x40000 | serial 0 = GSBI4 console, serial 1 = GSBI3 IOC link; byte accesses allowed. IRQs not wired (unknown) |
+| UART_DM | `msm-uart-dm` (v1.3) at GSBI3/4/5/6/7/9 + 0x40000 | serial 0 = GSBI4 console, serial 1 = GSBI3 IOC link; byte accesses allowed. IRQs wired (SPI table below), one edge per new cause. A full receive FIFO holds the host back, so no input is lost |
 | SSBI | `msm-ssbi-pmic` at 0x500000 (PM8921) and 0xC00000 (PM8821) | PMIC is a byte register file |
 | EBI1 | register files at 0xA40000 / 0xD40000 | report RAM as two interleaved channels at 0x80000000 |
 | SDC1 | `qcom-sdcc` at 0x12400000 (DML at +0x800), SPI 104 | PL180-style command path and FIFO, 25-bit DATALENGTH, DMA through the DML |

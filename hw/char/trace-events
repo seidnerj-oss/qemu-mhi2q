@@ -141,3 +141,11 @@ stm32f2xx_usart_receive(char *id, uint8_t chr) " %s receiving '%c'"
 # riscv_htif.c
 htif_uart_write_to_host(uint8_t device, uint8_t cmd, uint64_t payload) "device: %u cmd: %02u payload: %016" PRIx64
 htif_uart_unknown_device_command(uint8_t device, uint8_t cmd, uint64_t payload) "device: %u cmd: %02u payload: %016" PRIx64
+
+# msm_uart_dm.c
+msm_uart_dm_read(uint64_t base, uint64_t addr, uint64_t value) "0x%08" PRIx64 " [0x%02" PRIx64 "] -> 0x%08" PRIx64
+msm_uart_dm_write(uint64_t base, uint64_t addr, uint64_t value) "0x%08" PRIx64 " [0x%02" PRIx64 "] <- 0x%08" PRIx64
+msm_uart_dm_rf(uint64_t base, uint32_t word, uint32_t left) "0x%08" PRIx64 " RF -> 0x%08" PRIx32 " left %" PRIu32
+msm_uart_dm_receive(uint64_t base, int size, uint32_t count, bool stale_en, uint32_t isr, uint32_t imr) "0x%08" PRIx64 " rx %d count %" PRIu32 " stale_en %d isr 0x%" PRIx32 " imr 0x%" PRIx32
+msm_uart_dm_stale(uint64_t base, const char *why, uint32_t snap) "0x%08" PRIx64 " RXSTALE (%s) snap %" PRIu32
+msm_uart_dm_irq(uint64_t base, int level, uint32_t isr, uint32_t imr, uint32_t count) "0x%08" PRIx64 " irq %d isr 0x%" PRIx32 " imr 0x%" PRIx32 " count %" PRIu32

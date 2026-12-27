@@ -5,7 +5,22 @@
  * TF go straight to the chardev, and TX_READY is raised once the number of
  * characters announced in NCF_TX has been written. The receiver keeps a
  * byte FIFO that RF drains four characters at a time; RXSTALE is raised as
- * soon as input arrives, as if the stale timer had already expired.
+ * soon as input arrives, as if the stale timer had already expired, and
+ * also when the stale event is enabled or re-armed (STALE_ENABLE, a DMRX
+ * write) while characters are still waiting, since the hardware timer would
+ * expire for those too.
+ *
+ * A stale event flushes the waiting characters, up to the count armed in
+ * DMRX, as one transfer: RX_TOTAL_SNAP counts them and the last RF word of
+ * the transfer holds only its 1-3 tail characters, so characters that arrive
+ * while the guest reads it start a new word, as on hardware. The snapshot
+ * stays fixed until the guest re-arms.
+ *
+ * A full FIFO holds the chardev back until the guest reads RF: the chardev
+ * delivers at host speed, so dropping input as an overrun would lose bytes
+ * that no real line at the guest's baud rate would. A guest that misses an
+ * interrupt does not stall it for good, since every new cause pulses the
+ * line. No overrun or other receive error is modeled.
  *
  * Copyright (c) 2026 seidnerj
  *
@@ -20,6 +35,7 @@
 #include "migration/vmstate.h"
 #include "qemu/log.h"
 #include "qemu/module.h"
+#include "trace.h"
 
 #define R_MR1           0x00
 #define R_MR2           0x04
@@ -67,6 +83,8 @@ enum {
 static void msm_uart_dm_update(MSMUartDMState *s)
 {
     uint32_t isr = s->isr & ~(ISR_TXLEV | ISR_RXLEV);
+    uint32_t causes;
+    bool was, level;
 
     /* The modeled TX FIFO is always empty, so it is always below TFWR. */
     isr |= ISR_TXLEV;
@@ -74,7 +92,54 @@ static void msm_uart_dm_update(MSMUartDMState *s)
         isr |= ISR_RXLEV;
     }
     s->isr = isr;
-    qemu_set_irq(s->irq, !!(s->isr & s->imr));
+    causes = s->isr & s->imr;
+    level = causes != 0;
+    was = s->irq_causes != 0;
+    /*
+     * The guest configures this interrupt edge-triggered. A cause that
+     * appears while the line is already high (TX_READY from another CPU
+     * holding it while the RX handler clears and re-arms RXSTALE) gives
+     * no edge, and the event is lost for good. On hardware such events
+     * are spread out in time and the line drops between them; here each
+     * new cause pulses the line instead.
+     */
+    if (was && (causes & ~s->irq_causes)) {
+        trace_msm_uart_dm_irq(s->iomem.addr, 0, s->isr, s->imr, s->rx_count);
+        qemu_set_irq(s->irq, 0);
+        was = false;
+    }
+    if (level != was) {
+        trace_msm_uart_dm_irq(s->iomem.addr, level, s->isr, s->imr,
+                              s->rx_count);
+    }
+    s->irq_causes = causes;
+    qemu_set_irq(s->irq, level);
+}
+
+/* End the current transfer: everything waiting is readable, tail included. */
+static void msm_uart_dm_stale(MSMUartDMState *s, const char *why)
+{
+    /*
+     * A transfer ends at the character count armed in DMRX; characters
+     * beyond it wait for the next transfer (the guest's DMRX re-arm). The
+     * QNX driver arms 256 and reads RX_TOTAL_SNAP / 4 words, so a snapshot
+     * above DMRX would hand it more than one transfer. DMRX 0 (never armed)
+     * does not limit the transfer.
+     */
+    uint32_t armed = s->dmrx & 0xffffff;
+
+    s->rx_snap = armed ? MIN(s->rx_count, armed) : s->rx_count;
+    s->rx_flushed = s->rx_snap;
+    s->isr |= ISR_RXSTALE;
+    trace_msm_uart_dm_stale(s->iomem.addr, why, s->rx_snap);
+}
+
+/* The stale timer runs out for characters already waiting in the FIFO. */
+static void msm_uart_dm_stale_pending(MSMUartDMState *s)
+{
+    if (s->stale_enabled && s->rx_count) {
+        msm_uart_dm_stale(s, "pending");
+    }
 }
 
 static void msm_uart_dm_command(MSMUartDMState *s, uint32_t value)
@@ -96,7 +161,7 @@ static void msm_uart_dm_command(MSMUartDMState *s, uint32_t value)
     case 0:
         break;
     case CMD_RESET_RX:
-        s->rx_head = s->rx_count = 0;
+        s->rx_head = s->rx_count = s->rx_flushed = 0;
         s->isr &= ~ISR_RXSTALE;
         qemu_chr_fe_accept_input(&s->chr);
         break;
@@ -110,11 +175,11 @@ static void msm_uart_dm_command(MSMUartDMState *s, uint32_t value)
         s->isr &= ~ISR_TX_READY;
         break;
     case CMD_FORCE_STALE:
-        s->rx_snap = s->rx_count;
-        s->isr |= ISR_RXSTALE;
+        msm_uart_dm_stale(s, "force");
         break;
     case CMD_STALE_ENABLE:
         s->stale_enabled = true;
+        msm_uart_dm_stale_pending(s);
         break;
     case CMD_STALE_DISABLE:
         s->stale_enabled = false;
@@ -128,12 +193,16 @@ static void msm_uart_dm_command(MSMUartDMState *s, uint32_t value)
 static uint32_t msm_uart_dm_pop(MSMUartDMState *s)
 {
     uint32_t word = 0;
+    /* The last word of a flushed transfer holds only its tail. */
+    unsigned n = s->rx_flushed ? MIN(s->rx_flushed, 4) : 4;
 
-    for (int i = 0; i < 4 && s->rx_count; i++) {
+    s->rx_flushed -= s->rx_flushed ? n : 0;
+    for (int i = 0; i < n && s->rx_count; i++) {
         word |= (uint32_t)s->rx_fifo[s->rx_head] << (8 * i);
         s->rx_head = (s->rx_head + 1) % MSM_UART_DM_FIFO_SIZE;
         s->rx_count--;
     }
+    trace_msm_uart_dm_rf(s->iomem.addr, word, s->rx_count);
     qemu_chr_fe_accept_input(&s->chr);
     return word;
 }
@@ -190,7 +259,13 @@ static uint64_t msm_uart_dm_read(void *opaque, hwaddr addr, unsigned size)
         value = 0;
         break;
     case R_RXFS:
-        value = (s->rx_count / 4) | ((s->rx_count % 4) << 7);
+        /*
+         * Full words: state LSB in bits 0-6, MSB from bit 14 up (a full
+         * FIFO holds 128 words, one more than bits 0-6 can count);
+         * leftover bytes of a partial word in bits 7-9.
+         */
+        value = ((s->rx_count / 4) & 0x7f) | ((s->rx_count / 4) >> 7 << 14) |
+                ((s->rx_count % 4) << 7);
         break;
     case R_TF_RF ... R_TF_RF + 0xc:
         value = msm_uart_dm_pop(s);
@@ -199,6 +274,9 @@ static uint64_t msm_uart_dm_read(void *opaque, hwaddr addr, unsigned size)
         qemu_log_mask(LOG_UNIMP, "msm-uart-dm: read of 0x%" HWADDR_PRIx "\n",
                       addr);
         break;
+    }
+    if (addr < R_TF_RF) {
+        trace_msm_uart_dm_read(s->iomem.addr, addr, value);
     }
     msm_uart_dm_update(s);
     return value;
@@ -209,6 +287,9 @@ static void msm_uart_dm_write(void *opaque, hwaddr addr, uint64_t value,
 {
     MSMUartDMState *s = opaque;
 
+    if (addr < R_TF_RF) {
+        trace_msm_uart_dm_write(s->iomem.addr, addr, value);
+    }
     switch (addr) {
     case R_MR1:
         s->mr1 = value;
@@ -240,6 +321,7 @@ static void msm_uart_dm_write(void *opaque, hwaddr addr, uint64_t value,
     case R_DMRX:
         s->dmrx = value;
         s->rx_snap = 0;
+        msm_uart_dm_stale_pending(s);
         break;
     case R_DMEN:
         s->dmen = value;
@@ -290,20 +372,33 @@ static int msm_uart_dm_can_receive(void *opaque)
 {
     MSMUartDMState *s = opaque;
 
-    return s->rx_enabled ? MSM_UART_DM_FIFO_SIZE - s->rx_count : 0;
+    if (!s->rx_enabled) {
+        return 0;
+    }
+    /*
+     * A full FIFO takes nothing more; RF reads resume input through
+     * qemu_chr_fe_accept_input(). The chardev delivers at host speed, so
+     * dropping here would lose bytes no real line at the guest's baud rate
+     * loses.
+     */
+    return MSM_UART_DM_FIFO_SIZE - s->rx_count;
 }
 
 static void msm_uart_dm_receive(void *opaque, const uint8_t *buf, int size)
 {
     MSMUartDMState *s = opaque;
 
-    for (int i = 0; i < size && s->rx_count < MSM_UART_DM_FIFO_SIZE; i++) {
+    /* can_receive never offers more than the free FIFO space. */
+    assert(size <= MSM_UART_DM_FIFO_SIZE - s->rx_count);
+    for (int i = 0; i < size; i++) {
         s->rx_fifo[(s->rx_head + s->rx_count) % MSM_UART_DM_FIFO_SIZE] = buf[i];
         s->rx_count++;
     }
-    if (s->stale_enabled) {
-        s->rx_snap = s->rx_count;
-        s->isr |= ISR_RXSTALE;
+    trace_msm_uart_dm_receive(s->iomem.addr, size, s->rx_count,
+                              s->stale_enabled, s->isr, s->imr);
+    /* A raised snapshot stays fixed until the guest re-arms. */
+    if (s->stale_enabled && !(s->isr & ISR_RXSTALE)) {
+        msm_uart_dm_stale(s, "receive");
     }
     msm_uart_dm_update(s);
 }
@@ -317,13 +412,14 @@ static void msm_uart_dm_reset(DeviceState *dev)
     s->tfwr = s->rfwr = 0;
     s->isr = 0;
     s->tx_remaining = s->rx_snap = 0;
-    s->rx_head = s->rx_count = 0;
+    s->rx_head = s->rx_count = s->rx_flushed = 0;
     /*
      * The boot loader leaves the console enabled. Startup code that only
      * prints never issues the enable commands itself.
      */
     s->rx_enabled = s->tx_enabled = true;
     s->stale_enabled = false;
+    s->irq_causes = 0;
     msm_uart_dm_update(s);
 }
 
@@ -345,10 +441,19 @@ static void msm_uart_dm_init(Object *obj)
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
 }
 
+static int msm_uart_dm_post_load(void *opaque, int version_id)
+{
+    MSMUartDMState *s = opaque;
+
+    s->irq_causes = s->isr & s->imr;
+    return 0;
+}
+
 static const VMStateDescription vmstate_msm_uart_dm = {
     .name = TYPE_MSM_UART_DM,
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
+    .post_load = msm_uart_dm_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32(mr1, MSMUartDMState),
         VMSTATE_UINT32(mr2, MSMUartDMState),
@@ -370,6 +475,7 @@ static const VMStateDescription vmstate_msm_uart_dm = {
         VMSTATE_UINT8_ARRAY(rx_fifo, MSMUartDMState, MSM_UART_DM_FIFO_SIZE),
         VMSTATE_UINT32(rx_head, MSMUartDMState),
         VMSTATE_UINT32(rx_count, MSMUartDMState),
+        VMSTATE_UINT32_V(rx_flushed, MSMUartDMState, 2),
         VMSTATE_END_OF_LIST()
     }
 };
