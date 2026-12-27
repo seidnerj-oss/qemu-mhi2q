@@ -68,6 +68,12 @@ startup.sh (system partition) and makes the blocking debug `mount` listing
 after the mounts in start_qcore.sh a no-op, so boot.sh runs, the broker
 starts and OOC reports "Successfully loaded fw library".
 
+`IOC_SOCKET=<path> tools/mhi2q/run.sh ...` puts serial 1 (GSBI3, the IOC
+UART) on a unix socket and starts `tools/mhi2q/ioc_standin.py` on it. The
+stand-in sends IOC status frames with clamps S and 15 on, so OOC reports
+clamp 15 on instead of "IOC data timeout". It does not replace
+`--emu-no-ioc`. Its log goes to stderr, and it stops with QEMU.
+
 `--emu-no-emmc-temp` is a BYPASS for rpm=on: the eMMC driver reads the
 eMMC temperature every 60 s (`temp_log_freq=60000`) through io_service's
 /dev/thermalmgr, which waits on a PMIC ADC conversion nothing here
@@ -141,7 +147,8 @@ descriptors, FIFO read, DATALENGTH width, eMMC OCR and R1b PROGDONE), and
 `python3 -m unittest tools/mhi2q/test_emu_sdio.py
 tools/mhi2q/test_emu_no_ioc.py tools/mhi2q/test_emu_no_rcc.py
 tools/mhi2q/test_emu_car_coding.py
-tools/mhi2q/test_emu_no_sdcc_slots.py`.
+tools/mhi2q/test_emu_no_sdcc_slots.py
+tools/mhi2q/test_ioc_standin.py`.
 
 ## What is modeled
 

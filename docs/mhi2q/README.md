@@ -71,7 +71,8 @@ tools/mhi2q/run.sh build/qemu-system-arm <out dir>
 
 The QNX console is on stdio. PROGRESS.md describes the other options
 (`-M mhi2q,rpm=on`, `--emu-no-rcc`, `--emu-car-coding`, `--emu-keypanel`
-and the rest).
+and the rest). Set `IOC_SOCKET=<path>` to run a stand-in for the missing I/O
+controller, which switches the ignition on.
 
 ## Tests
 
