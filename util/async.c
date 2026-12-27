@@ -24,6 +24,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bql-hold.h"
 #include "qapi/error.h"
 #include "qemu/aio.h"
 #include "block/thread-pool.h"
@@ -170,7 +171,13 @@ void aio_bh_call(QEMUBH *bh)
         reentrancy_guard->engaged_in_io = true;
     }
 
-    bh->cb(bh->opaque);
+    {
+        BqlHoldT t0 = bql_hold_start();
+        QEMUBHFunc *cb = bh->cb;
+
+        cb(bh->opaque);
+        bql_hold_done(t0, "bh", cb, NULL, 0);
+    }
 
     if (reentrancy_guard) {
         reentrancy_guard->engaged_in_io = last_engaged_in_io;

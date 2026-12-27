@@ -14,6 +14,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bql-hold.h"
 #include "block/block.h"
 #include "block/thread-pool.h"
 #include "qapi/error.h"
@@ -341,7 +342,11 @@ static bool aio_dispatch_handler(AioContext *ctx, AioHandler *node)
     if (!QLIST_IS_INSERTED(node, node_deleted) &&
         (revents & (G_IO_IN | G_IO_HUP | G_IO_ERR)) &&
         node->io_read) {
-        node->io_read(node->opaque);
+        BqlHoldT t0 = bql_hold_start();
+        IOHandler *fn = node->io_read;
+
+        fn(node->opaque);
+        bql_hold_done(t0, "fd-read", fn, NULL, 0);
 
         /* aio_notify() does not count as progress */
         if (node->opaque != &ctx->notifier) {
@@ -351,7 +356,11 @@ static bool aio_dispatch_handler(AioContext *ctx, AioHandler *node)
     if (!QLIST_IS_INSERTED(node, node_deleted) &&
         (revents & (G_IO_OUT | G_IO_ERR)) &&
         node->io_write) {
-        node->io_write(node->opaque);
+        BqlHoldT t0 = bql_hold_start();
+        IOHandler *fn = node->io_write;
+
+        fn(node->opaque);
+        bql_hold_done(t0, "fd-write", fn, NULL, 0);
         progress = true;
     }
 

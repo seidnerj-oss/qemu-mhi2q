@@ -37,6 +37,7 @@ tests = {
   'test-rcu-slist': [],
   'test-qdist': [],
   'test-qht': [],
+  'test-bql-hold': [],
   'test-qtree': [],
   'test-bitops': [],
   'test-bitcnt': [],

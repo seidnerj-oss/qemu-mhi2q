@@ -140,6 +140,12 @@ Pillow.
 - `vcsnap.py` boots once, saves a snapshot and restores it in seconds, for
   work that does not need the pictures.
 
+QEMU itself has two switches for slow runs. `MHI2_BQL_HOLD_US=<us>` logs every
+hold of QEMU's big lock that lasts at least that long, with the code that
+took it and the slowest callbacks inside, to stderr or the file in
+`MHI2_BQL_HOLD_LOG`. `MHI2_CHR_FILE_LINEBUF=1` makes a `file:` serial port
+write whole lines instead of single bytes.
+
 ## Known limits
 
 - The cluster link carries only the signals listed above. Warning lamps,

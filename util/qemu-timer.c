@@ -23,6 +23,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bql-hold.h"
 #include "qemu/main-loop.h"
 #include "qemu/timer.h"
 #include "qemu/lockable.h"
@@ -638,7 +639,12 @@ bool timerlist_run_timers(QEMUTimerList *timer_list)
 
         /* run the callback (the timer list can be modified) */
         qemu_mutex_unlock(&timer_list->active_timers_lock);
-        cb(opaque);
+        {
+            BqlHoldT t0 = bql_hold_start();
+
+            cb(opaque);
+            bql_hold_done(t0, "timer", cb, NULL, 0);
+        }
         qemu_mutex_lock(&timer_list->active_timers_lock);
 
         progress = true;

@@ -14,6 +14,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bql-hold.h"
 #include "qemu/log.h"
 #include "qapi/error.h"
 #include "system/memory.h"
@@ -1412,6 +1413,7 @@ MemTxResult memory_region_dispatch_read(MemoryRegion *mr,
 {
     unsigned size = memop_size(op);
     MemTxResult r;
+    BqlHoldT t0;
 
     if (mr->alias) {
         return memory_region_dispatch_read(mr->alias,
@@ -1423,7 +1425,9 @@ MemTxResult memory_region_dispatch_read(MemoryRegion *mr,
         return MEMTX_DECODE_ERROR;
     }
 
+    t0 = bql_hold_start();
     r = memory_region_dispatch_read1(mr, addr, pval, size, attrs);
+    bql_hold_done(t0, "mmio-read", NULL, memory_region_name(mr), addr);
     adjust_endianness(mr, pval, op);
     return r;
 }
@@ -1461,6 +1465,8 @@ MemTxResult memory_region_dispatch_write(MemoryRegion *mr,
                                          MemTxAttrs attrs)
 {
     unsigned size = memop_size(op);
+    MemTxResult r;
+    BqlHoldT t0;
 
     if (mr->alias) {
         return memory_region_dispatch_write(mr->alias,
@@ -1484,20 +1490,22 @@ MemTxResult memory_region_dispatch_write(MemoryRegion *mr,
         return MEMTX_OK;
     }
 
+    t0 = bql_hold_start();
     if (mr->ops->write) {
-        return access_with_adjusted_size(addr, &data, size,
-                                         mr->ops->impl.min_access_size,
-                                         mr->ops->impl.max_access_size,
-                                         memory_region_write_accessor, mr,
-                                         attrs);
+        r = access_with_adjusted_size(addr, &data, size,
+                                      mr->ops->impl.min_access_size,
+                                      mr->ops->impl.max_access_size,
+                                      memory_region_write_accessor, mr,
+                                      attrs);
     } else {
-        return
-            access_with_adjusted_size(addr, &data, size,
+        r = access_with_adjusted_size(addr, &data, size,
                                       mr->ops->impl.min_access_size,
                                       mr->ops->impl.max_access_size,
                                       memory_region_write_with_attrs_accessor,
                                       mr, attrs);
     }
+    bql_hold_done(t0, "mmio-write", NULL, memory_region_name(mr), addr);
+    return r;
 }
 
 static void memory_region_set_ops(MemoryRegion *mr,
