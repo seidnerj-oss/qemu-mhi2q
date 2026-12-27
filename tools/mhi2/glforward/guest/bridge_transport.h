@@ -31,11 +31,12 @@ extern void free(void *);
 extern void abort(void);
 static unsigned record_key;
 static volatile unsigned record_key_state;
-struct ClientAttrib { u32 size, type, norm, stride, buffer, enabled; const void *pointer; };
 /* context: the guest EGL context current on this thread, sent with every
- * command so the host keeps each context's GL state apart. */
+ * command so the host keeps each context's GL state apart. state: the shim's
+ * own copy of that context's GL state (gl_shim.c), 0 with no context. */
+struct ContextState;
 struct Record { unsigned char *data; unsigned size, used, capacity, reply, context;
-    u32 array_buffer, element_buffer; struct ClientAttrib attribs[16]; };
+    struct ContextState *state; };
 static void release_record(void *p)
 { struct Record *r=p; if(r){free(r->data);free(r);} }
 static struct Record *current_record(void)
@@ -52,8 +53,29 @@ static struct Record *current_record(void)
         if(pthread_setspecific(record_key,r))abort();}
     return r;
 }
+#ifdef GLBRIDGE_PIPE_TRANSPORT
+/* Host tests build the shim natively and pipe it to mhi2-glhost: records go
+ * to stdout and replies come from stdin, one thread at a time. */
+extern long read(int,void *,unsigned long);
+static void unlock_record(void) {}
+static void lock_record(void) {}
+static int gl_conn(void) { return 1; }
+static void send_all(const void *p, unsigned long n)
+{
+    const unsigned char *c=p;
+    while(n){long k=write(1,c,n);if(k<=0)abort();c+=k;n-=(unsigned long)k;}
+}
+static int recv_bytes(void *p, unsigned long n,int release)
+{
+    unsigned char *c=p;(void)release;
+    while(n){long k=read(0,c,n);if(k<=0)return -1;c+=k;n-=(unsigned long)k;}
+    return 0;
+}
+#else
 static void unlock_record(void)
 { __asm__ volatile("dmb sy" ::: "memory"); *(volatile u32 *)(bridge+16)=0; }
+static void lock_record(void)
+{ while(*(volatile u32 *)(bridge+16))usleep(1000); }
 static volatile u32 connection_state;
 static int gl_conn(void)
 {
@@ -126,6 +148,7 @@ static int recv_bytes(void *p, unsigned long n,int release)
     if(release)unlock_record();
     return 0;
 }
+#endif
 
 static int recv_all(void *p,unsigned long n){return recv_bytes(p,n,1);}
 
@@ -134,7 +157,7 @@ static int recv_all(void *p,unsigned long n){return recv_bytes(p,n,1);}
 static void commit_record(struct Record *r)
 {
     if(gl_conn()<0)return;
-    while(*(volatile u32 *)(bridge+16))usleep(1000);
+    lock_record();
     send_all(r->data,r->size);
     if(!r->reply)unlock_record();
 }

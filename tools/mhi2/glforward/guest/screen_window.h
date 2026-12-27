@@ -385,7 +385,7 @@ static void native_upload_image(u32 target, struct NativeImage *image)
     trace(changed ? "upload" : "upload same", (u32)image, native_bound_texture,
           (u32)c[3] << 24 | c[0] << 16 | c[1] << 8 | c[2]);
     if (changed) {
-        glTexImage2D(target, 0, 0x1908, size[0], size[1], 0, 0x1908, 0x1401, rgba);
+        packed_rgba_image(target, size[0], size[1], rgba);
         free(image->cached); image->cached = rgba; image->cached_texture = native_bound_texture;
     } else {
         free(rgba);

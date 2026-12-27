@@ -1,4 +1,6 @@
 #include "bridge_transport.h"
+#include "../pixel_unpack.h"
+static void packed_rgba_image(u32 target, i32 w, i32 h, const void *pixels);
 
 static void native_register_api(u32 api);
 void NvEglRegClientApi(unsigned api, void *unused)
@@ -118,10 +120,42 @@ void *eglCreatePbufferSurface(void *dpy, void *cfg, const i32 *attr)
 /* Each context gets its own handle; the host keeps a GL context per handle
  * (objects are shared within the process). */
 static u32 context_count;
+/* The GL state the shim needs of each guest context, kept per context as GL
+ * does, not per thread: a thread may switch contexts and a context may move
+ * to another thread. GL_UNPACK_* as glPixelStorei set it, so texture
+ * uploads send the bytes GL reads under the host context's copy; the
+ * buffer bindings and vertex attributes, so draws upload exactly the client
+ * arrays and indices this context reads from guest memory. A context is
+ * current on one thread at a time, so its state needs no lock. Contexts are
+ * never freed, so the list only grows and pointers into it stay valid. */
+struct ClientAttrib { u32 size, type, norm, stride, buffer, enabled; const void *pointer; };
+struct ContextState { u32 context; i32 alignment, row_length, skip_rows, skip_pixels;
+    u32 array_buffer, element_buffer; struct ClientAttrib attribs[16]; struct ContextState *next; };
+static struct ContextState *context_states;
+/* GL's initial state, also what a thread with no current context reads. */
+static const struct ContextState default_context_state = { .alignment = 4 };
 void *eglCreateContext(void *dpy, void *cfg, void *share, const i32 *attr)
-{ (void)dpy;(void)cfg;(void)share;(void)attr; return (void *)__sync_add_and_fetch(&context_count,1); }
+{
+    (void)dpy;(void)cfg;(void)share;(void)attr;
+    struct ContextState *s=malloc(sizeof(*s));if(!s)abort();
+    memcpy(s,&default_context_state,sizeof(*s));s->context=__sync_add_and_fetch(&context_count,1);
+    do s->next=context_states; while(!__sync_bool_compare_and_swap(&context_states,s->next,s));
+    return (void *)(unsigned long)s->context;
+}
+/* The current context's state; 0 when this thread has no current context,
+ * where GL ignores every call. */
+static struct ContextState *context_state(void) { return current_record()->state; }
+/* State to size uploads by: GL's defaults when there is no context. */
+static const struct ContextState *unpack_state(void)
+{ const struct ContextState *s=context_state(); return s?s:&default_context_state; }
 u32 eglMakeCurrent(void *dpy, void *draw, void *read, void *ctx)
-{ (void)dpy;(void)read; trace("make current", (u32)draw, (u32)ctx, 0); current_record()->context=(u32)ctx; native_make_current(draw); return 1; }
+{
+    (void)dpy;(void)read; trace("make current", (u32)draw, (u32)ctx, 0);
+    struct Record *r=current_record();
+    r->context=(u32)ctx;r->state=0;
+    for(struct ContextState *s=context_states;ctx && s;s=s->next) if(s->context==(u32)ctx){r->state=s;break;}
+    native_make_current(draw); return 1;
+}
 
 u32 eglQuerySurface(void *dpy, void *surf, i32 attr, i32 *value)
 {
@@ -147,7 +181,7 @@ u32 eglReleaseThread(void) { return 1; }
 u32 eglBindAPI(u32 api) {if(api!=0x30a0){egl_error=0x300c;return 0;}bound_api=api;return 1;}
 u32 eglWaitGL(void) { return 1; }
 u32 eglWaitNative(i32 e) { (void)e; return 1; }
-const char *eglQueryString(void *dpy, i32 name) { (void)dpy; if(name==0x3055)return "EGL_KHR_image EGL_KHR_image_base EGL_NV_system_time "; return "glshim-fwd"; }
+const char *eglQueryString(void *dpy, i32 name) { (void)dpy; if(name==0x3055)return "EGL_KHR_image EGL_KHR_image_base EGL_KHR_gl_texture_2D_image EGL_NV_system_time "; return "glshim-fwd"; }
 /* EGL_NV_system_time uses the guest's monotonic nanosecond clock. */
 extern int ClockTime(int, const unsigned long long *, unsigned long long *);
 unsigned long long eglGetSystemTimeFrequencyNV(void) { return 1000000000ULL; }
@@ -212,7 +246,13 @@ void glGenBuffers(i32 n, u32 *b)
     u32 cnt = (u32)n; PART(&cnt, 4);
     for (i32 i = 0; i < n; i++) { b[i] = __sync_add_and_fetch(&g_id,1); PART(&b[i], 4); }
 }
-void glBindBuffer(u32 target, u32 id) { struct Record *r=current_record();if(target==0x8892)r->array_buffer=id;if(target==0x8893)r->element_buffer=id; u32 p[2] = { target, id }; emit_iv(16, (i32 *)p, 2); }
+void glBindBuffer(u32 target, u32 id)
+{
+    struct ContextState *s=context_state();if(!s)return;
+    if(target==0x8892)s->array_buffer=id;
+    if(target==0x8893)s->element_buffer=id;
+    u32 p[2] = { target, id }; emit_iv(16, (i32 *)p, 2);
+}
 void glBufferData(u32 target, i32 size, const void *data, u32 usage)
 {
     u32 sz = size < 0 ? 0 : (u32)size;
@@ -235,12 +275,13 @@ static void delete_objects(u32 kind, i32 count, const u32 *ids)
 }
 void glDeleteBuffers(i32 n, const u32 *ids)
 {
-    struct Record *r = current_record();
-    for (i32 i = 0; ids && i < n; i++) {
-        if (r->array_buffer == ids[i]) r->array_buffer = 0;
-        if (r->element_buffer == ids[i]) r->element_buffer = 0;
+    /* GL unbinds a deleted buffer from the current context only. */
+    struct ContextState *s = context_state();
+    for (i32 i = 0; s && ids && i < n; i++) {
+        if (s->array_buffer == ids[i]) s->array_buffer = 0;
+        if (s->element_buffer == ids[i]) s->element_buffer = 0;
         for (unsigned a = 0; a < 16; a++)
-            if (r->attribs[a].buffer == ids[i]) {r->attribs[a].buffer = 0; r->attribs[a].pointer = 0;}
+            if (s->attribs[a].buffer == ids[i]) {s->attribs[a].buffer = 0; s->attribs[a].pointer = 0;}
     }
     delete_objects(1, n, ids);
 }
@@ -249,14 +290,21 @@ void glDeleteBuffers(i32 n, const u32 *ids)
 void glVertexAttribPointer(u32 index, i32 size, u32 type, u32 norm, i32 stride, const void *ptr)
 {
     if(index>=16 || size<1 || size>4 || stride<0)abort();
-    struct Record *r=current_record();struct ClientAttrib *a=&r->attribs[index];
-    a->size=size;a->type=type;a->norm=norm;a->stride=stride;a->pointer=ptr;a->buffer=r->array_buffer;
+    struct ContextState *s=context_state();if(!s)return;
+    struct ClientAttrib *a=&s->attribs[index];
+    a->size=size;a->type=type;a->norm=norm;a->stride=stride;a->pointer=ptr;a->buffer=s->array_buffer;
     if(!a->buffer)return; /* Guest pointers are copied at draw time. */
     u32 p[6] = { index, (u32)size, type, norm ? 1u : 0u, (u32)stride, (u32)(unsigned long)ptr };
     emit_iv(19, (i32 *)p, 6);
 }
-void glEnableVertexAttribArray(u32 index) { if(index<16)current_record()->attribs[index].enabled=1; emit_iv(20, (i32 *)&index, 1); }
-void glDisableVertexAttribArray(u32 index) { if(index<16)current_record()->attribs[index].enabled=0; emit_iv(21, (i32 *)&index, 1); }
+static void vertex_attrib_array(u32 op, u32 index, u32 enabled)
+{
+    struct ContextState *s=context_state();if(!s)return;
+    if(index<16)s->attribs[index].enabled=enabled;
+    emit_iv(op, (i32 *)&index, 1);
+}
+void glEnableVertexAttribArray(u32 index) { vertex_attrib_array(20, index, 1); }
+void glDisableVertexAttribArray(u32 index) { vertex_attrib_array(21, index, 0); }
 
 /* ---------------- uniforms ---------------- */
 static void uni_vec(u32 op, i32 loc, i32 count, u32 per, const float *v)
@@ -289,18 +337,16 @@ static unsigned scalar_bytes(u32 type)
     case 0x1404:case 0x1405:case 0x1406:case 0x140c:return 4;
     default:abort();return 0;}
 }
-static int has_client_arrays(void)
+static int has_client_arrays(const struct ContextState *s)
 {
-    struct Record *r=current_record();
     for(unsigned i=0;i<16;i++)
-        if(r->attribs[i].enabled && !r->attribs[i].buffer)return 1;
+        if(s->attribs[i].enabled && !s->attribs[i].buffer)return 1;
     return 0;
 }
-static void upload_client_arrays(unsigned vertices)
+static void upload_client_arrays(const struct ContextState *s, unsigned vertices)
 {
-    struct Record *r=current_record();
     for(unsigned i=0;i<16;i++){
-        struct ClientAttrib *a=&r->attribs[i];
+        const struct ClientAttrib *a=&s->attribs[i];
         if(!a->enabled||a->buffer||!vertices)continue;
         unsigned element=a->size*scalar_bytes(a->type),stride=a->stride?a->stride:element;
         unsigned long long bytes=(unsigned long long)(vertices-1)*stride+element;
@@ -312,32 +358,33 @@ static void upload_client_arrays(unsigned vertices)
 void glDrawArrays(u32 mode, i32 first, i32 count)
 {
     if(first<0 || count<0 || (u32)count>0x7fffffffU-(u32)first)abort();
-    if(count)upload_client_arrays((u32)first+count);
+    const struct ContextState *s=context_state();if(!s)return;
+    if(count)upload_client_arrays(s,(u32)first+count);
     i32 p[3]={(i32)mode,first,count};emit_iv(31,p,3);
 }
 void glDrawElements(u32 mode, i32 count, u32 type, const void *indices)
 {
     if(count<0 || (type!=0x1401 && type!=0x1403 && type!=0x1405))abort();
-    if(!count)return;
-    struct Record *r=current_record();
+    const struct ContextState *s=context_state();
+    if(!count || !s)return;
     unsigned n=scalar_bytes(type),maximum=0;
-    if(!r->element_buffer){
+    if(!s->element_buffer){
         if(!indices || (unsigned long long)count*n>16*1024*1024-16)abort();
-        if(has_client_arrays()){
+        if(has_client_arrays(s)){
             const unsigned char *b=indices;
             for(i32 i=0;i<count;i++){u32 v=0;memcpy(&v,b+i*n,n);if(v>maximum)maximum=v;}
             if(maximum==0xffffffffU)abort();
-            upload_client_arrays(maximum+1);
+            upload_client_arrays(s,maximum+1);
         }
         u32 h[4]={mode,(u32)count,type,(u32)count*n};rec(129,16+h[3]);PART(h,16);PART(indices,h[3]);
     }else{
-        if(has_client_arrays()){
+        if(has_client_arrays(s)){
             /* Audi EAL combines guest client vertices with a host EBO. */
             u32 query[3]={(u32)count,type,(u32)(unsigned long)indices};
             maximum=0xffffffffU;
             emit_iv(138,(i32 *)query,3);
             if(recv_all(&maximum,4)<0 || maximum==0xffffffffU)abort();
-            upload_client_arrays(maximum+1);
+            upload_client_arrays(s,maximum+1);
         }
         u32 p[4]={mode,(u32)count,type,(u32)(unsigned long)indices};emit_iv(32,(i32 *)p,4);
     }
@@ -365,17 +412,17 @@ void glGenTextures(i32 n, u32 *t)
     for (i32 i = 0; i < n; i++) { t[i] = __sync_add_and_fetch(&g_id,1); PART(&t[i], 4); }
 }
 void glBindTexture(u32 target, u32 id) { u32 p[2] = { target, id }; emit_iv(51, (i32 *)p, 2); native_texture_bind(target,id); }
+/* Bytes GL reads from data, padded rows included, so the host copy has the
+ * app's layout and passes glhost's check, which uses the same function. */
 static u32 tex_bytes(u32 fmt, u32 type, i32 w, i32 h)
 {
-    u32 ch = 4;
-    if (fmt == 0x1907) ch = 3;        /* GL_RGB */
-    else if (fmt == 0x1909) ch = 1;   /* GL_LUMINANCE / DEPTH */
-    else if (fmt == 0x190A) ch = 2;   /* GL_LUMINANCE_ALPHA */
-    else if (fmt == 0x1906) ch = 1;   /* GL_ALPHA */
-    u32 bp = ch;
-    if (type == 0x8363 || type == 0x8033 || type == 0x8034) bp = 2; /* 565/4444/5551 packed */
-    if (w < 0) w = 0; if (h < 0) h = 0;
-    return (u32)w * (u32)h * bp;
+    const struct ContextState *s = unpack_state();
+    unsigned long long n = pixel_unpack_bytes(w, h, fmt, type, s->alignment, s->row_length,
+                                              s->skip_rows, s->skip_pixels);
+    /* glhost drops a pair it cannot size whatever the length; send packed
+     * 4-byte pixels as before so the record stays well-formed. */
+    if (n == PIXEL_UNPACK_UNSIZED) n = (unsigned long long)w * (unsigned)h * 4;
+    return n > 0xffffffffULL - 36 ? 0xffffffffU - 36 : (u32)n;   /* rec() aborts on its size */
 }
 void glTexImage2D(u32 target, i32 level, i32 ifmt, i32 w, i32 h, i32 border, u32 fmt, u32 type, const void *data)
 {
@@ -386,7 +433,41 @@ void glTexImage2D(u32 target, i32 level, i32 ifmt, i32 w, i32 h, i32 border, u32
 void glTexParameteri(u32 target, u32 pname, i32 param) { i32 p[3] = { (i32)target, (i32)pname, param }; emit_iv(53, p, 3); }
 void glTexParameterf(u32 target, u32 pname, float param) { u32 h[2] = { target, pname }; rec(58, 12); PART(h, 8); PART(&param, 4); }
 void glActiveTexture(u32 texture) { emit_iv(54, (i32 *)&texture, 1); }
-void glPixelStorei(u32 pname, i32 param) { i32 p[2] = { (i32)pname, param }; emit_iv(55, p, 2); }
+void glPixelStorei(u32 pname, i32 param)
+{
+    /* Track only values GL accepts; it keeps the old state on an error. */
+    struct ContextState *s = context_state();
+    if (!s) return;
+    if (pname == 0x0CF5 && (param == 1 || param == 2 || param == 4 || param == 8)) s->alignment = param;
+    else if (pname == 0x0CF2 && param >= 0) s->row_length = param;   /* GLES 3 ROW_LENGTH */
+    else if (pname == 0x0CF3 && param >= 0) s->skip_rows = param;    /* SKIP_ROWS */
+    else if (pname == 0x0CF4 && param >= 0) s->skip_pixels = param;  /* SKIP_PIXELS */
+    i32 p[2] = { (i32)pname, param }; emit_iv(55, p, 2);
+}
+/* The shim's own RGBA images (EGL images, pixmaps) are packed w*h*4 bytes:
+ * upload them under the default unpack state, which reads exactly that,
+ * then give the app back the state it set (copied first, since
+ * glPixelStorei changes it). */
+static void packed_rgba_image(u32 target, i32 w, i32 h, const void *pixels)
+{
+    const struct ContextState *app = unpack_state();
+    i32 alignment = app->alignment, row_length = app->row_length,
+        skip_rows = app->skip_rows, skip_pixels = app->skip_pixels;
+    int packed = alignment != 8 && !row_length && !skip_rows && !skip_pixels;
+    if (!packed) {
+        glPixelStorei(0x0CF5, 4);
+        if (row_length) glPixelStorei(0x0CF2, 0);
+        if (skip_rows) glPixelStorei(0x0CF3, 0);
+        if (skip_pixels) glPixelStorei(0x0CF4, 0);
+    }
+    glTexImage2D(target, 0, 0x1908, w, h, 0, 0x1908, 0x1401, pixels);
+    if (!packed) {
+        glPixelStorei(0x0CF5, alignment);
+        if (row_length) glPixelStorei(0x0CF2, row_length);
+        if (skip_rows) glPixelStorei(0x0CF3, skip_rows);
+        if (skip_pixels) glPixelStorei(0x0CF4, skip_pixels);
+    }
+}
 void glTexSubImage2D(u32 target, i32 level, i32 x, i32 y, i32 w, i32 h, u32 fmt, u32 type, const void *data)
 {
     u32 sz = data ? tex_bytes(fmt, type, w, h) : 0;
@@ -420,7 +501,7 @@ const char *glGetString(u32 name)
     case 0x1F01: return "glshim-fwd-renderer";
     case 0x1F02: return "OpenGL ES 2.0 (glshim-fwd)";
     case 0x8B8C: return "OpenGL ES GLSL ES 1.00";
-    case 0x1F03: return "";
+    case 0x1F03: return "GL_OES_EGL_image ";
     default:     return "";
     }
 }
@@ -513,7 +594,9 @@ static void get_active(u32 op,u32 program,u32 index,i32 capacity,i32 *length,i32
     char scratch[4096];
     if(count){if(recv_all(scratch,count))return;if(name)memcpy(name,scratch,count);}
     else unlock_record();
-    if(length)*length=result[0];if(size)*size=result[1];if(type)*type=result[2];
+    if(length)*length=result[0];
+    if(size)*size=result[1];
+    if(type)*type=result[2];
 }
 void glGetActiveAttrib(u32 program,u32 index,i32 capacity,i32 *length,i32 *size,u32 *type,char *name)
 {get_active(123,program,index,capacity,length,size,type,name);}

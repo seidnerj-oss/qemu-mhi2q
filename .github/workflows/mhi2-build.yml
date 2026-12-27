@@ -97,6 +97,7 @@ jobs:
           python3 tools/mhi2/check_kanzi_shaders.py
           MHI2_GLHOST="$RUNNER_TEMP/bridge/mhi2-glhost" python3 tools/mhi2/glforward/check_client_indices.py
           MHI2_GLHOST="$RUNNER_TEMP/bridge/mhi2-glhost" python3 -m unittest tools/mhi2/glforward/tests/test_glhost_bounds.py
+          MHI2_GLHOST="$RUNNER_TEMP/bridge/mhi2-glhost" python3 -m unittest tools/mhi2/glforward/tests/test_shim_upload.py
           "$RUNNER_TEMP/bridge/mhi2-glhost" --check-shaders
           python3 tools/mhi2/glforward/check_video.py
           python3 tools/mhi2/check_encoder.py

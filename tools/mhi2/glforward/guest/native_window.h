@@ -159,7 +159,7 @@ static void native_upload_image(u32 target,struct NativeImage *image)
         for(u32 x=0;x<b->width*4;x++)pixels[y*b->width*4+x]=pixels[y*b->pitch+x];
     unsigned bytes=b->width*b->height*4;
     if(!image->cached||image->cached_texture!=native_bound_texture||memcmp(image->cached,pixels,bytes)){
-        glTexImage2D(target,0,0x1908,b->width,b->height,0,0x1908,0x1401,pixels);
+        packed_rgba_image(target,b->width,b->height,pixels);
         free(image->cached);image->cached=pixels;image->cached_texture=native_bound_texture;
     }else free(pixels);
 }

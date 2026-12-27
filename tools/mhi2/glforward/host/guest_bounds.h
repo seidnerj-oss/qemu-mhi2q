@@ -8,6 +8,7 @@
 #ifndef GUEST_BOUNDS_H
 #define GUEST_BOUNDS_H
 
+#include "../pixel_unpack.h"
 #include "pixel_store.h"
 
 #define GUEST_DROP(...) do { static bool logged_; if (!logged_) { logged_ = true; \
@@ -23,34 +24,6 @@ static bool payload_holds(uint32_t len, uint32_t offset, uint32_t n)
  * GL_UNPACK_* state; UINT64_MAX for a format or type it cannot size. */
 static uint64_t texture_upload_bytes(int32_t w, int32_t h, uint32_t format, uint32_t type)
 {
-    unsigned components, group;
-    if (w <= 0 || h <= 0) return 0;   /* nothing read (GL rejects negatives) */
-    switch (format) {
-    case GL_ALPHA: case GL_LUMINANCE: case GL_DEPTH_COMPONENT:
-    case 0x1903: case 0x8D94:                         /* RED, RED_INTEGER */
-        components = 1; break;
-    case GL_LUMINANCE_ALPHA: case 0x84F9:             /* DEPTH_STENCIL */
-    case 0x8227: case 0x8228:                         /* RG, RG_INTEGER */
-        components = 2; break;
-    case GL_RGB: case 0x8D98:                         /* RGB_INTEGER */
-        components = 3; break;
-    case GL_RGBA: case 0x80E1: case 0x8D99:           /* BGRA_EXT, RGBA_INTEGER */
-        components = 4; break;
-    default: return UINT64_MAX;
-    }
-    switch (type) {
-    case GL_UNSIGNED_BYTE: case GL_BYTE: group = components; break;
-    case GL_UNSIGNED_SHORT: case GL_SHORT:
-    case 0x140B: case 0x8D61:                         /* HALF_FLOAT, HALF_FLOAT_OES */
-        group = components * 2; break;
-    case GL_UNSIGNED_INT: case GL_INT: case GL_FLOAT: group = components * 4; break;
-    case GL_UNSIGNED_SHORT_5_6_5: case GL_UNSIGNED_SHORT_4_4_4_4: case GL_UNSIGNED_SHORT_5_5_5_1:
-        group = 2; break;
-    case 0x8368: case 0x8C3B: case 0x8C3E: case 0x84FA:   /* 2_10_10_10_REV, 10F_11F_11F_REV, 5_9_9_9_REV, 24_8 */
-        group = 4; break;
-    case 0x8DAD: group = 8; break;                    /* FLOAT_32_UNSIGNED_INT_24_8_REV */
-    default: return UINT64_MAX;
-    }
     GLint alignment = 4, row_length = 0, skip_rows = 0, skip_pixels = 0;
     glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
     if (gles3_context()) {
@@ -58,11 +31,7 @@ static uint64_t texture_upload_bytes(int32_t w, int32_t h, uint32_t format, uint
         glGetIntegerv(0x0CF3, &skip_rows);            /* GL_UNPACK_SKIP_ROWS */
         glGetIntegerv(0x0CF4, &skip_pixels);          /* GL_UNPACK_SKIP_PIXELS */
     }
-    uint64_t row = (uint64_t)(row_length > 0 ? row_length : w) * group;
-    uint64_t stride = (row + alignment - 1) / alignment * alignment, bytes;
-    if (__builtin_mul_overflow((uint64_t)skip_rows + h - 1, stride, &bytes) ||
-        __builtin_add_overflow(bytes, ((uint64_t)skip_pixels + w) * group, &bytes)) return UINT64_MAX;
-    return bytes;
+    return pixel_unpack_bytes(w, h, format, type, alignment, row_length, skip_rows, skip_pixels);
 }
 
 static unsigned index_bytes(uint32_t type)
