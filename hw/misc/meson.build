@@ -194,3 +194,5 @@ system_ss.add(when: 'CONFIG_AXIADO_CLK', if_true: files('axiado_clk.c'))
 system_ss.add(when: 'CONFIG_TEGRA30_DC', if_true: files('tegra30_host1x.c', 'tegra30_mc.c', 'tegra30_pcie.c'))
 
 system_ss.add(when: 'CONFIG_TEGRA30_DC', if_true: files('tegra30_apbdma.c'))
+
+system_ss.add(when: 'CONFIG_GEMINI_RTOS_IPC', if_true: files('gemini_rtos_ipc.c'))

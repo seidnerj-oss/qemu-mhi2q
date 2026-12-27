@@ -300,3 +300,6 @@ source macio/Kconfig
 config OS81118_INIC
     bool
     depends on I2C
+
+config GEMINI_RTOS_IPC
+    bool
