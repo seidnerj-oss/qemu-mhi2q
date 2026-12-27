@@ -27,6 +27,10 @@ commands from `/tmp/mhi2-diag-commands.txt`; the image must contain the diagnost
 startup script. Set `MHI2_TIMEOUT` for the host wall-clock deadline. Logs are
 saved under the analysis directory's `qemu/runs`.
 
+On macOS, `GLHOST_COMMIT=<commit> build_glhost_bundle.zsh <new dir>` puts
+`mhi2-glhost` and every Homebrew library it needs in one directory, for a Mac
+without Homebrew.
+
 The host writes `/tmp/glhost_frame.ppm`, shader source captures and diagnostic
 logs. Raw command capture is opt-in with `MHI2_GL_CAPTURE=/tmp/mhi2-gl-stream.bin`;
 `MHI2_GL_TRACE=1` enables per-command logging and `MHI2_GL_DUMP_CLIENTS=1`
