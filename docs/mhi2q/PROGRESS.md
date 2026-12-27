@@ -52,6 +52,9 @@ For qcsku, copy `proc/boot/mmx2_oem_bct_128gb.bin` out of the IFS2
 (coreservices2 chunk) to `<out dir>/bct.bin`; `run.sh` then passes it as
 `-M mhi2q,bct=...` and the machine publishes it in SMEM.
 
+`ifs_list.py <ifs>` lists the files in each boot file system of an IFS
+image (raw, LZO or UCL), and `ifs_extract.py` copies one out.
+
 Single-threaded TCG (`-accel tcg,thread=single`, for example for
 repeatable debugging) needs `-icount shift=auto`. Without it QNX hangs
 right after `coproc_attach(11)`: each round-robin kick preempts the
