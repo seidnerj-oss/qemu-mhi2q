@@ -36,6 +36,7 @@ struct Tegra30GpioState {
     MemoryRegion iomem;
     qemu_irq irq[TEGRA30_GPIO_BANKS];        /* per-bank IRQ outputs */
     qemu_irq output[TEGRA30_GPIO_NR_GPIOS];  /* driven output-pin lines */
+    int32_t input_high;                      /* pin that starts high, or -1 */
 
     /* Per-port register state; one bit per pin in bits [7:0] (INT_LVL uses
      * the upper bytes for the EDGE/DELTA trigger configuration). */

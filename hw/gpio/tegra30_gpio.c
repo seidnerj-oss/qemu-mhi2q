@@ -14,7 +14,9 @@
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
+#include "qapi/error.h"
 #include "qemu/module.h"
 #include "hw/gpio/tegra30_gpio.h"
 
@@ -256,6 +258,21 @@ static void tegra30_gpio_reset(DeviceState *dev)
     memset(s->int_lvl, 0, sizeof(s->int_lvl));
 }
 
+static void tegra30_gpio_realize(DeviceState *dev, Error **errp)
+{
+    Tegra30GpioState *s = TEGRA30_GPIO(dev);
+
+    if (s->input_high < -1 || s->input_high >= TEGRA30_GPIO_NR_GPIOS) {
+        error_setg(errp, "input-high must be a pin number below %d, or -1",
+                   TEGRA30_GPIO_NR_GPIOS);
+        return;
+    }
+    if (s->input_high >= 0) {
+        s->in[s->input_high / TEGRA30_GPIO_PINS_PER_PORT] |=
+            1u << s->input_high % TEGRA30_GPIO_PINS_PER_PORT;
+    }
+}
+
 static void tegra30_gpio_init(Object *obj)
 {
     SysBusDevice *sbd = SYS_BUS_DEVICE(obj);
@@ -289,11 +306,21 @@ static const VMStateDescription tegra30_gpio_vmstate = {
     }
 };
 
+static const Property tegra30_gpio_properties[] = {
+    /*
+     * An input pin (port * 8 + pin) that is high from power-on, for a board
+     * strap that no device model drives; -1 for none.
+     */
+    DEFINE_PROP_INT32("input-high", Tegra30GpioState, input_high, -1),
+};
+
 static void tegra30_gpio_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
+    dc->realize = tegra30_gpio_realize;
     device_class_set_legacy_reset(dc, tegra30_gpio_reset);
+    device_class_set_props(dc, tegra30_gpio_properties);
     dc->vmsd = &tegra30_gpio_vmstate;
 }
 

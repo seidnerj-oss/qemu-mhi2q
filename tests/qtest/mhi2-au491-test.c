@@ -1429,6 +1429,27 @@ static void wait_migration(QTestState *qts, const char *done)
     g_assert_not_reached();
 }
 
+/* Port DD (29), pin 4: an input that nothing on the board model drives. */
+#define GPIO_DD_IN          0x6000d734
+#define GPIO_DD4            (29 * 8 + 4)
+
+static void test_gpio_input_high(void)
+{
+    char *stage1 = make_stage1();
+    QTestState *qts;
+
+    qts = qtest_initf("-machine mhi2-au491 -m 1G -bios %s", stage1);
+    g_assert_cmphex(qtest_readl(qts, GPIO_DD_IN), ==, 0);
+    qtest_quit(qts);
+
+    qts = qtest_initf("-machine mhi2-au491 -m 1G -bios %s "
+                      "-global tegra30-gpio.input-high=%d", stage1, GPIO_DD4);
+    g_assert_cmphex(qtest_readl(qts, GPIO_DD_IN), ==, 1u << 4);
+    qtest_system_reset(qts);
+    g_assert_cmphex(qtest_readl(qts, GPIO_DD_IN), ==, 1u << 4);
+    stop(qts, stage1);
+}
+
 static void test_migrate_file(void)
 {
     char *stage1 = make_stage1();
@@ -1642,6 +1663,7 @@ int main(int argc, char **argv)
                    test_gr2d_copy_fullscreen);
     qtest_add_func("/mhi2-au491/i2c1/dac", test_i2c1_dac);
     qtest_add_func("/mhi2-au491/i2c1/inic", test_i2c1_inic);
+    qtest_add_func("/mhi2-au491/gpio/input-high", test_gpio_input_high);
     qtest_add_func("/mhi2-au491/migration/file", test_migrate_file);
     qtest_add_func("/mhi2-au491/cpus/reset-then-quit", test_reset_then_quit);
     return g_test_run();

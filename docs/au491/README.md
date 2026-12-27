@@ -108,6 +108,10 @@ schedule instead and logs each step. Your own `.c` files can add signals and
 exchange records on any channel through the hooks in `guest/link.h`:
 `build_guest.sh <guest dir> my_records.c`.
 
+**Input pins.** `-global tegra30-gpio.input-high=<pin>` makes one GPIO input
+high from power-on, for a board strap that no model drives. The pin number is
+port * 8 + pin, with port A as 0.
+
 **Graphics.** The shim sends GL calls over the `glbridge` device to
 `mhi2-glhost`, which renders them on Mesa. Each finished frame goes back into
 the guest's window buffer, and the Tegra display controller model scans it
