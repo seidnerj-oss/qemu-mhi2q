@@ -1,7 +1,8 @@
-MHI2 fork: macOS quick start
-===========================
+Car head-unit emulators (QEMU fork)
+===================================
 
-For Audi, Volkswagen and Porsche boot instructions, see `README.md <README.md>`_.
+For the devices this fork adds and how to boot them, see
+`README.md <README.md>`_.
 
 ===========
 QEMU README

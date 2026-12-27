@@ -1,4 +1,17 @@
-# MHI2 head-unit emulator
+# Car head-unit emulators
+
+This experimental QEMU fork emulates several car head units, each running its
+own original software:
+
+| Device | Chip | Machine | Status | Guide |
+| --- | --- | --- | --- | --- |
+| Harman MHI2 head unit (Audi, Volkswagen, Porsche) | NVIDIA Tegra 3 | `mhi2-harman` | Boots three firmware trains to their user interface, with sound, Wi-Fi, Bluetooth and an emulated modem | This page, from [MHI2](#mhi2-head-unit) on |
+| Harman MHI2Q head unit (Audi) | Qualcomm APQ8064 | `mhi2q` | Boots one firmware train to its services and, with optional graphics forwarding, to the idle screen of its user interface. Several boot blockers are bypassed | [docs/mhi2q](docs/mhi2q/README.md) |
+| Pioneer DMH-AP6650BT head unit | Sunplus "GEMINI" | `pioneer-gemini` | Boots its kernel and starts its user interface, which waits for a microcontroller that has no model yet. No touch or sound | [docs/pioneer-gemini.md](docs/pioneer-gemini.md) |
+
+You supply the firmware for every device; none is included here.
+
+# MHI2 head unit
 
 Boot supported **Audi, Volkswagen and Porsche MHI2 firmware** on a Mac, with
 the original QNX user interface and emulated vehicle/companion services.
