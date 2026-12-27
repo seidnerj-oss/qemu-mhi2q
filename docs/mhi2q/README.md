@@ -29,10 +29,12 @@ The machine is enabled by default in `arm-softmmu` (`CONFIG_MHI2Q`). The
 optional host GL renderer is built from `tools/mhi2/glforward/` (see its
 README); it needs Mesa EGL and GLES.
 
-All builds and boots so far were on macOS hosts (Apple silicon and Intel).
-A Linux build has not been tested. Nothing in the code is meant to be
-macOS-specific, apart from the guest build script
-`tools/mhi2q/gl/build_guest.sh`, which looks for Homebrew's clang.
+All boots so far were on macOS hosts (Apple silicon and Intel). QEMU with
+the `mhi2q` machine also builds on Ubuntu 24.04 in GitHub Actions, with the
+packages listed in `.github/workflows/mhi2-build.yml`, but the firmware has
+not been booted on Linux. Nothing in the code is meant to be macOS-specific,
+apart from the guest build script `tools/mhi2q/gl/build_guest.sh`, which
+looks for Homebrew's clang.
 
 ## What you must supply
 
