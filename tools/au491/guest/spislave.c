@@ -23,6 +23,9 @@
  * logs each step on the console, so a frame can be checked against known
  * values.
  *
+ * -DLINK_NO_TACHO_RANGE_LAMPS leaves out the tachometer range and the lamps,
+ * so that an extra source (link.h) can send its own.
+ *
  * Copyright (c) 2026 seidnerj
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -349,12 +352,13 @@ static void add_clock_and_gear(uint8_t *f, unsigned t, const struct motion *m)
         DAY, MONTH, 0,                  /* no daylight saving time */
     };
     const uint8_t gear[4] = { m->gear, 0x40 };          /* 0x40: show it */
-    const uint8_t lamps[2] = { 0, 0x01 };               /* low beam */
 
     link_signal(f, SIGNAL_DATE_TIME, clock, sizeof(clock));
     link_signal(f, SIGNAL_GEAR, gear, sizeof(gear));
+#ifndef LINK_NO_TACHO_RANGE_LAMPS
     signal_u16(f, SIGNAL_TACHO_RANGE, TACHO_RANGE_RPM);
-    link_signal(f, SIGNAL_LAMPS, lamps, sizeof(lamps));
+    signal_u16(f, SIGNAL_LAMPS, 0x0001);                /* low beam */
+#endif
 }
 
 /* Signals repeat, so an application that starts late sees them too. */

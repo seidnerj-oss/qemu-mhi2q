@@ -14,7 +14,8 @@ import pytest
 HERE = Path(__file__).resolve().parent
 
 
-@pytest.mark.parametrize('flags', [[], ['-DLINK_MOTION_STEPS']])
+@pytest.mark.parametrize('flags', [[], ['-DLINK_MOTION_STEPS'],
+                                   ['-DLINK_NO_TACHO_RANGE_LAMPS']])
 def test_link_stand_in(tmp_path, flags):
     exe = tmp_path / 'test_spislave'
     subprocess.run([os.environ.get('CC', 'cc'), '-Wall', '-Wextra', '-Werror', *flags,

@@ -106,7 +106,9 @@ clock, gear and lamps. By default the speed sweeps from 0 to 120 km/h and
 back. `build_guest.sh <guest dir> -DLINK_MOTION_STEPS` follows a fixed
 schedule instead and logs each step. Your own `.c` files can add signals and
 exchange records on any channel through the hooks in `guest/link.h`:
-`build_guest.sh <guest dir> my_records.c`.
+`build_guest.sh <guest dir> my_records.c`. With
+`-DLINK_NO_TACHO_RANGE_LAMPS` the stand-in leaves out the tachometer range
+(signal 0x004) and the lamps (0x01b), so that your file can send them.
 
 **Input pins.** `-global tegra30-gpio.input-high=<pin>` makes one GPIO input
 high from power-on, for a board strap that no model drives. The pin number is

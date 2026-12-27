@@ -1,6 +1,7 @@
 /*
  * Host checks of spislave.c, built and run by test_guest.py: the default
- * sweep, and the fixed schedule with -DLINK_MOTION_STEPS.
+ * sweep, the fixed schedule with -DLINK_MOTION_STEPS, and the signals left
+ * out with -DLINK_NO_TACHO_RANGE_LAMPS.
  *
  * Copyright (c) 2026 seidnerj
  *
@@ -167,8 +168,14 @@ int main(void)
 {
     static const unsigned every_second[] = {
         SIGNAL_FUEL, SIGNAL_COOLANT_TEMP, SIGNAL_OUTSIDE_TEMP, SIGNAL_ODOMETER,
-        SIGNAL_DATE_TIME, SIGNAL_GEAR, SIGNAL_TACHO_RANGE, SIGNAL_LAMPS,
+        SIGNAL_DATE_TIME, SIGNAL_GEAR,
     };
+#ifdef LINK_NO_TACHO_RANGE_LAMPS
+    const unsigned optional = 0;
+#else
+    const unsigned optional = FRAMES / 20;
+    static const uint8_t range[] = { 0x1b, 0x58, 0 }, lamps[] = { 0, 1, 0 };
+#endif
     static const uint8_t odometer[] = {
         0, 0x01, 0x65, 0xea, 0xf4, 0x00, 0x01, 0xe2, 0x3a, 0
     };
@@ -197,6 +204,12 @@ int main(void)
     for (unsigned i = 0; i < sizeof(every_second) / sizeof(*every_second); i++) {
         assert(seen[every_second[i]] == FRAMES / 20);
     }
+    assert(seen[SIGNAL_TACHO_RANGE] == optional);
+    assert(seen[SIGNAL_LAMPS] == optional);
+#ifndef LINK_NO_TACHO_RANGE_LAMPS
+    assert(!memcmp(last[SIGNAL_TACHO_RANGE], range, sizeof(range)));
+    assert(!memcmp(last[SIGNAL_LAMPS], lamps, sizeof(lamps)));
+#endif
     assert(seen[SIGNAL_CLAMP_15] == FRAMES / 100);
     assert(seen[SIGNAL_CLUSTER_FAULT] == FRAMES / 100);
     assert(seen[SIGNAL_BLINK] == FRAMES / 8);

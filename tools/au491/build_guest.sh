@@ -7,7 +7,8 @@
 #   libEGL.so, libGLESv2.so  GL forwarding shim (tools/mhi2/glforward)
 #   libnvspislave.so         cluster link stand-in (guest/spislave.c)
 # Arguments after the directory go to the compiler for the link stand-in:
-# -DLINK_MOTION_STEPS, or more .c files (see guest/link.h).
+# -DLINK_MOTION_STEPS, -DLINK_NO_TACHO_RANGE_LAMPS, or more .c files (see
+# guest/link.h).
 # CLANG and LLD name the tools; without them Homebrew's are used, or the ones
 # on PATH.
 # usage: build_guest.sh <output-dir> [compiler arguments...]
