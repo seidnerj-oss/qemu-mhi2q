@@ -115,6 +115,7 @@ try:
     assert b'OK' in at('ATE0')
     assert b'+CPIN: READY' in at('AT+CPIN?')
     assert b'001010123456789' in at('AT+CIMI')
+    assert b'OK' in at('AT+COPS=3,2')
     assert ('"00101",'+('7' if args.mode=='4g' else '2')).encode() in at('AT+COPS?')
     assert b'ERROR' in at('AT+THISDOESNOTEXIST')
     assert b'ERROR' in at('AT+CFUN=1garbage')
