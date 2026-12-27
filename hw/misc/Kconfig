@@ -303,3 +303,6 @@ config OS81118_INIC
 
 config GEMINI_RTOS_IPC
     bool
+
+config GEMINI_SYSREGS
+    bool

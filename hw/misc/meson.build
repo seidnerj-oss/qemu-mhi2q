@@ -196,3 +196,4 @@ system_ss.add(when: 'CONFIG_TEGRA30_DC', if_true: files('tegra30_host1x.c', 'teg
 system_ss.add(when: 'CONFIG_TEGRA30_DC', if_true: files('tegra30_apbdma.c'))
 
 system_ss.add(when: 'CONFIG_GEMINI_RTOS_IPC', if_true: files('gemini_rtos_ipc.c'))
+system_ss.add(when: 'CONFIG_GEMINI_SYSREGS', if_true: files('gemini_sysregs.c'))
