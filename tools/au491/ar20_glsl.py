@@ -442,7 +442,7 @@ VTRANSLATE = frozenset({'0b5c4f4bed77e5bf', '5978ec5a6fff317d', '94f2fb556eda2a4
                         'eddc32a3af87db48', '4ca69c90bd8b119e', 'ee8ac2a4290dce27',
                         '7fe7e49c7a9ee45c', 'af64c5cf0cd8b95f', '83c24eecc71fe5c4',
                         '0f960feac142a477',
-                        '0870f8335768ceb9'})
+                        '0870f8335768ceb9', '77b35414897bdcbf'})
 
 
 # Fragment programs that show an offscreen layer (ContentTex) on a plate:

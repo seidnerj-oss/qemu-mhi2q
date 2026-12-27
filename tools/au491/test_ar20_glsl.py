@@ -282,3 +282,19 @@ def test_listed_programs_decode():
     for key, data in sorted(test_ar20_vp.CORPUS.items()):
         if key in ar20_glsl.TRANSLATE | ar20_glsl.VTRANSLATE:
             assert ar20_glsl.cache_entry_with_origin(data)[2] == 'decoded', key
+
+
+def test_speedometer_ticks_use_their_own_program():
+    # The program turns marked ticks red; the stand-in draws every tick white.
+    key = '77b35414897bdcbf'
+    assert key in ar20_glsl.VTRANSLATE
+    if key not in test_ar20_vp.CORPUS:
+        pytest.skip('tick program not in the shader dump (SHADER_DUMP_DIR)')
+    data = test_ar20_vp.CORPUS[key]
+    src, mode, origin = ar20_glsl.cache_entry_with_origin(data)
+    assert (mode, origin) == (0, 'decoded')
+    body = src[src.index('void main(){'):]
+    for name in ('kzColor0', 'activeAngle', 'RedDots',
+                 'ActiveThreshold=', 'Vanish=', 'vertexProperties='):
+        assert name in body, (name, src)
+    assert 'vertexProperties=vec4(1.0)' not in body, src
