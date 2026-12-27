@@ -99,6 +99,7 @@ arm_common_ss.add(when: 'CONFIG_XEN', if_true: files(
 ))
 arm_common_ss.add(when: 'CONFIG_TEGRA30', if_true: files('tegra30.c'))
 arm_common_ss.add(when: 'CONFIG_MHI2_HARMAN', if_true: files('mhi2_harman.c'))
+arm_common_ss.add(when: 'CONFIG_MHI2_AU491', if_true: files('mhi2_au491.c', 'qnx_ifs.c'))
 arm_common_ss.add(when: 'CONFIG_APQ8064', if_true: files('apq8064.c'))
 arm_common_ss.add(when: 'CONFIG_MHI2Q', if_true: files('mhi2q.c'))
 

@@ -758,6 +758,14 @@ config APQ8064
     select QCOM_SDCC
     select UNIMP
 
+config MHI2_AU491
+    bool
+    default y
+    depends on TEGRA30
+    select GLBRIDGE
+    select TLV320DAC3100
+    select OS81118_INIC
+
 config MHI2Q
     bool
     default y
