@@ -100,17 +100,19 @@ static void say(const char *s)
 }
 
 #ifndef LINK_HOST_TEST              /* the test defines them */
-__attribute__((weak)) void link_extra_records(uint8_t *frame, unsigned t)
+__attribute__((weak)) void link_extra_records(uint8_t *frame, int t)
 {
     (void)frame;
     (void)t;
 }
 
 __attribute__((weak)) void link_on_record(uint8_t channel, uint8_t id,
-                                          const uint8_t *data, unsigned len)
+                                          int last, const uint8_t *data,
+                                          unsigned len)
 {
     (void)channel;
     (void)id;
+    (void)last;
     (void)data;
     (void)len;
 }
@@ -138,8 +140,15 @@ static void frame_seal(uint8_t *f)
     f[FRAME_BYTES - 1] = (uint8_t)~sum;
 }
 
-int link_add(uint8_t *f, uint8_t channel, uint8_t id, const uint8_t *data,
-             unsigned len)
+unsigned link_room(const uint8_t *f)
+{
+    unsigned used = 1 + f[0] + 3;
+
+    return used < FRAME_BYTES - 1 ? FRAME_BYTES - 1 - used : 0;
+}
+
+int link_add(uint8_t *f, uint8_t channel, uint8_t id, int last,
+             const uint8_t *data, unsigned len)
 {
     unsigned at = 1 + f[0];
 
@@ -148,7 +157,7 @@ int link_add(uint8_t *f, uint8_t channel, uint8_t id, const uint8_t *data,
     }
     f[at] = (uint8_t)len;
     f[at + 1] = channel;
-    f[at + 2] = id | LAST_FRAGMENT;
+    f[at + 2] = last ? id | LAST_FRAGMENT : id;
     for (unsigned i = 0; i < len; i++) {
         f[at + 3 + i] = data[i];
     }
@@ -185,7 +194,7 @@ int link_signal(uint8_t *f, unsigned signal, const uint8_t *value, unsigned n)
     }
     m[7 + n] = 0;
     m[6] = crc8(m + 7, n + 1);
-    return link_add(f, CHANNEL_SIGNALS, ID_SIGNALS, m, 7 + n + 1);
+    return link_add(f, CHANNEL_SIGNALS, ID_SIGNALS, 1, m, 7 + n + 1);
 }
 
 static void signal_u8(uint8_t *f, unsigned signal, unsigned value)
@@ -370,10 +379,10 @@ static void add_vehicle(uint8_t *f, unsigned t)
 }
 
 /* One record the guest sent. */
-static void on_record(uint8_t channel, uint8_t id, const uint8_t *data,
-                      unsigned len)
+static void on_record(uint8_t channel, uint8_t id, int last,
+                      const uint8_t *data, unsigned len)
 {
-    link_on_record(channel, id, data, len);
+    link_on_record(channel, id, last, data, len);
     if (channel != CHANNEL_MANAGER) {
         return;
     }
@@ -395,7 +404,8 @@ static void read_frame(const uint8_t *f)
     }
     for (unsigned at = 1; at + 3 <= end && at + 3 + f[at] <= end;
          at += 3 + f[at]) {
-        on_record(f[at + 1], f[at + 2] & ~LAST_FRAGMENT, f + at + 3, f[at]);
+        on_record(f[at + 1], f[at + 2] & ~LAST_FRAGMENT,
+                  f[at + 2] >> 7, f + at + 3, f[at]);
     }
 }
 
@@ -408,15 +418,16 @@ static void build_frame(uint8_t *f)
     if (state == SEND_MODE) {
         static const uint8_t application[2] = { 1, 2 };
 
-        link_add(f, CHANNEL_MANAGER, ID_MODE_REQUEST, application,
+        link_add(f, CHANNEL_MANAGER, ID_MODE_REQUEST, 1, application,
                  sizeof(application));
         say("link: application mode requested\n");
         state = WAIT_MODE;
         mode_sent = frame_no;
     } else if (state == RUNNING) {
         add_vehicle(f, frame_no - running_since);
-        link_extra_records(f, frame_no - running_since);
     }
+    link_extra_records(f, state == RUNNING ? (int)(frame_no - running_since)
+                                           : -1);
     frame_seal(f);
 }
 

@@ -104,8 +104,9 @@ plays that microcontroller: it requests the application mode, switches the
 ignition on, and sends speed, engine speed, fuel, temperatures, odometer,
 clock, gear and lamps. By default the speed sweeps from 0 to 120 km/h and
 back. `build_guest.sh <guest dir> -DLINK_MOTION_STEPS` follows a fixed
-schedule instead and logs each step. `guest/link.h` has hooks for your own
-signals.
+schedule instead and logs each step. Your own `.c` files can add signals and
+exchange records on any channel through the hooks in `guest/link.h`:
+`build_guest.sh <guest dir> my_records.c`.
 
 **Graphics.** The shim sends GL calls over the `glbridge` device to
 `mhi2-glhost`, which renders them on Mesa. Each finished frame goes back into

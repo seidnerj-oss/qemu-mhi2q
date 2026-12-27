@@ -16,24 +16,33 @@
 
 static unsigned seen[0x800];
 static uint8_t last[0x800][16];
-static unsigned speed_min, speed_max, extra_calls, records_seen;
+static unsigned speed_min, speed_max, extra_calls, early_calls;
+static unsigned records_seen, parts_seen;
 
-void link_extra_records(uint8_t *frame, unsigned t)
+void link_extra_records(uint8_t *frame, int t)
 {
     static const uint8_t data[2] = { 0x12, 0x34 };
 
+    if (t < 0) {
+        assert(t == -1 && state != RUNNING);
+        early_calls++;
+        return;
+    }
     extra_calls++;
     if (t == 7) {
-        assert(link_add(frame, 0x20, 0x05, data, sizeof(data)));
+        assert(link_add(frame, 0x20, 0x05, 1, data, sizeof(data)));
+    } else if (t == 9) {
+        assert(link_add(frame, 0x20, 0x05, 0, data, sizeof(data)));
     }
 }
 
-void link_on_record(uint8_t channel, uint8_t id, const uint8_t *data,
-                    unsigned len)
+void link_on_record(uint8_t channel, uint8_t id, int last,
+                    const uint8_t *data, unsigned len)
 {
     (void)data;
     assert(!(id & LAST_FRAGMENT) && len == 1);
     records_seen += channel;
+    parts_seen += !last;
 }
 
 static void check_signal(const uint8_t *p, unsigned n)
@@ -72,7 +81,8 @@ static unsigned receive(uint8_t *f)
         assert(f[i] == 0xff);
     }
     for (at = 1; at < end; at += 3 + f[at]) {
-        assert(at + 3 + f[at] <= end && f[at + 2] & LAST_FRAGMENT);
+        assert(at + 3 + f[at] <= end);
+        assert(f[at + 2] & LAST_FRAGMENT || f[at + 1] == 0x20);
         if (f[at + 1] == CHANNEL_SIGNALS) {
             check_signal(f + at + 3, f[at]);
         }
@@ -81,12 +91,12 @@ static unsigned receive(uint8_t *f)
     return records;
 }
 
-static void guest_sends(uint8_t channel, uint8_t id)
+static void guest_sends(uint8_t channel, uint8_t id, int last_part)
 {
     uint8_t f[FRAME_BYTES];
 
     frame_clear(f);
-    link_add(f, channel, id, (const uint8_t *)"\1", 1);
+    link_add(f, channel, id, last_part, (const uint8_t *)"\1", 1);
     frame_seal(f);
     assert(NvSpiSlaveSetTxData(f, 0) == 0);
 }
@@ -117,10 +127,13 @@ static void check_records(void)
     assert(f[0] == sizeof(clamp_15));
     assert(!memcmp(f + 1, clamp_15, sizeof(clamp_15)));
     /* Records that do not fit, and frames that lie, change nothing. */
-    assert(!link_add(f, 1, 1, big, FRAME_BYTES - 1 - 3 - sizeof(clamp_15)));
+    assert(link_room(f) == FRAME_BYTES - 2 - 3 - sizeof(clamp_15));
+    assert(!link_add(f, 1, 1, 1, big, link_room(f) + 1));
     assert(f[0] == sizeof(clamp_15));
     assert(!link_signal(f, 1, big, 16));
+    assert(link_add(f, 1, 1, 1, big, link_room(f)) && link_room(f) == 0);
     f[0] = 200;
+    assert(link_room(f) == 0);
     read_frame(f);
     f[0] = 4;
     f[1] = 100;
@@ -135,17 +148,19 @@ static void check_start(void)
 
     assert(NvSpiSlaveInit(NULL) == 0);
     assert(receive(f) == 0);
-    guest_sends(CHANNEL_MANAGER, ID_STATUS);
+    guest_sends(CHANNEL_MANAGER, ID_STATUS, 1);
     assert(receive(f) == 1 && !memcmp(f, request, sizeof(request)));
     for (int i = 1; i < MODE_RETRY_FRAMES; i++) {
         assert(receive(f) == 0);
     }
     assert(receive(f) == 1 && !memcmp(f, request, sizeof(request)));
-    guest_sends(CHANNEL_SIGNALS, ID_MODE_RESPONSE);     /* another channel */
+    guest_sends(CHANNEL_SIGNALS, ID_MODE_RESPONSE, 0);  /* another channel */
     assert(state == WAIT_MODE);
-    guest_sends(CHANNEL_MANAGER, ID_MODE_RESPONSE);
+    guest_sends(CHANNEL_MANAGER, ID_MODE_RESPONSE, 1);
     assert(state == RUNNING);
     assert(records_seen == 2 * CHANNEL_MANAGER + CHANNEL_SIGNALS);
+    assert(parts_seen == 1);
+    assert(early_calls == 1 + 2 + MODE_RETRY_FRAMES);
 }
 
 int main(void)
@@ -171,6 +186,8 @@ int main(void)
 
         if (t == 7) {
             assert(records == 1 && f[2] == 0x20 && f[3] == 0x85);
+        } else if (t == 9) {
+            assert(records == 1 && f[2] == 0x20 && f[3] == 0x05);
         }
     }
     assert(extra_calls == FRAMES);

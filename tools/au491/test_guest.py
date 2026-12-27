@@ -25,7 +25,7 @@ def test_link_stand_in(tmp_path, flags):
 def test_build_guest(tmp_path):
     extra = tmp_path / 'extra.c'
     extra.write_text('#include "link.h"\n'
-                     'void link_extra_records(uint8_t *frame, unsigned t)\n'
+                     'void link_extra_records(uint8_t *frame, int t)\n'
                      '{ link_signal(frame, 0x123, (const uint8_t *)&t, 1); }\n')
     run = subprocess.run(['bash', str(HERE / 'build_guest.sh'), str(tmp_path / 'out'), str(extra)],
                          capture_output=True, text=True)
