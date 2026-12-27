@@ -5,9 +5,27 @@ void NvEglRegClientApi(unsigned api, void *unused)
 { (void)unused;native_register_api(api); }
 
 static i32 egl_error = 0x3000;
+/* Host surface size unless GLBRIDGE_W/H say otherwise: the largest display.
+ * Every client shares it, so it must hold the largest surface. */
+#ifdef GLBRIDGE_SCREEN
+#define GLBRIDGE_DEFAULT_W 1440
+#define GLBRIDGE_DEFAULT_H 542
+#else
+#define GLBRIDGE_DEFAULT_W 800
+#define GLBRIDGE_DEFAULT_H 480
+#endif
 static u32 bound_api = 0x30a0;
+#ifdef GLBRIDGE_SCREEN
+#include "screen_window.h"
+#ifdef GLBRIDGE_WFD
+#include "wfd_stub.h"
+#endif
+#else
 #include "native_window.h"
 #include "native_encoder.h"
+/* The EGL trace (screen_window.h) is for QNX Screen clients only. */
+static void trace(const char *what, u32 a, u32 b, u32 c) { (void)what;(void)a;(void)b;(void)c; }
+#endif
 u32 eglQueryAPI(void) { return bound_api; }
 u32 eglQueryContext(void *display,void *ctx,i32 attr,i32 *value)
 {
@@ -32,8 +50,13 @@ u32 eglWaitClient(void) {glFinish();return 1;}
 u32 eglBindTexImage(void *d,void *s,i32 buffer){egl_error=0x3009;return 0;}
 u32 eglReleaseTexImage(void *d,void *s,i32 buffer){egl_error=0x3009;return 0;}
 u32 eglCopyBuffers(void *d,void *s,void *target){egl_error=0x300a;return 0;}
+#ifdef GLBRIDGE_SCREEN
+void *eglCreatePixmapSurface(void *d,void *cfg,void *pix,const i32 *attrs)
+{(void)d;(void)cfg;(void)attrs;return native_pixmap_surface_create(pix);}
+#else
 void *eglCreatePixmapSurface(void *d,void *cfg,void *pix,const i32 *attrs)
 {egl_error=0x300a;return 0;}
+#endif
 void *eglCreatePbufferFromClientBuffer(void *d,u32 type,void *buf,void *cfg,const i32 *attrs)
 {egl_error=0x3009;return 0;}
 
@@ -47,9 +70,9 @@ u32 eglInitialize(void *dpy, i32 *major, i32 *minor)
     if (major) *major = 1;
     if (minor) *minor = 4;
     const char *ws = getenv("GLBRIDGE_W"), *hs = getenv("GLBRIDGE_H");
-    i32 wh[2] = { ws ? atoi(ws) : 800, hs ? atoi(hs) : 480 };
-    if (wh[0] <= 0) wh[0] = 800;
-    if (wh[1] <= 0) wh[1] = 480;
+    i32 wh[2] = { ws ? atoi(ws) : GLBRIDGE_DEFAULT_W, hs ? atoi(hs) : GLBRIDGE_DEFAULT_H };
+    if (wh[0] <= 0) wh[0] = GLBRIDGE_DEFAULT_W;
+    if (wh[1] <= 0) wh[1] = GLBRIDGE_DEFAULT_H;
     emit_iv(1, wh, 2);
     return 1;
 }
@@ -71,7 +94,8 @@ u32 eglGetConfigAttrib(void *dpy, void *cfg, i32 attr, i32 *value)
     case 0x3028: v = 1;  break;
     case 0x302E: v = 1;  break;
     case 0x302F: v = 0;  break;
-    case 0x3033: v = 0x0005; break;
+    /* EGL_SURFACE_TYPE: window, pixmap and pbuffer; screen-gles2 needs the pixmap bit. */
+    case 0x3033: v = 0x0007; break;
     case 0x3040: v = 0x0044; break;
     case 0x3042: v = 0x0044; break;
     case 0x303F: v = 0x308E; break;
@@ -83,33 +107,37 @@ u32 eglGetConfigAttrib(void *dpy, void *cfg, i32 attr, i32 *value)
 }
 
 void *eglCreateWindowSurface(void *dpy, void *cfg, void *win, const i32 *attr)
-{ (void)dpy;(void)cfg;(void)attr; return native_window_create(win); }
+{
+    (void)dpy;(void)cfg;(void)attr;
+    void *s = native_window_create(win);
+    trace("window surface", (u32)win, (u32)s, 0);
+    return s;
+}
 void *eglCreatePbufferSurface(void *dpy, void *cfg, const i32 *attr)
-{ (void)dpy;(void)cfg;(void)attr; return (void *)1; }
+{ (void)dpy;(void)cfg;(void)attr; trace("pbuffer surface", 0, 0, 0); return (void *)1; }
+/* Each context gets its own handle; the host keeps a GL context per handle
+ * (objects are shared within the process). */
+static u32 context_count;
 void *eglCreateContext(void *dpy, void *cfg, void *share, const i32 *attr)
-{ (void)dpy;(void)cfg;(void)share;(void)attr; return (void *)1; }
+{ (void)dpy;(void)cfg;(void)share;(void)attr; return (void *)__sync_add_and_fetch(&context_count,1); }
 u32 eglMakeCurrent(void *dpy, void *draw, void *read, void *ctx)
-{ (void)dpy;(void)draw;(void)read;(void)ctx; return 1; }
+{ (void)dpy;(void)read; trace("make current", (u32)draw, (u32)ctx, 0); current_record()->context=(u32)ctx; native_make_current(draw); return 1; }
 
 u32 eglQuerySurface(void *dpy, void *surf, i32 attr, i32 *value)
 {
     (void)dpy;(void)surf;
     const char *ws = getenv("GLBRIDGE_W"), *hs = getenv("GLBRIDGE_H");
-    i32 w = ws ? atoi(ws) : 800, h = hs ? atoi(hs) : 480;
-    if ((u32)surf > 1) {
-        struct NativeWindow *window = surf;
-        w = window->buffers[0].width;
-        h = window->buffers[0].height;
-    }
-    if (w <= 0) w = 800;
-    if (h <= 0) h = 480;
+    i32 w = ws ? atoi(ws) : GLBRIDGE_DEFAULT_W, h = hs ? atoi(hs) : GLBRIDGE_DEFAULT_H;
+    native_window_size(surf, &w, &h);
+    if (w <= 0) w = GLBRIDGE_DEFAULT_W;
+    if (h <= 0) h = GLBRIDGE_DEFAULT_H;
     i32 v = 0;
     if (attr == 0x3057) v = w;        /* EGL_WIDTH */
     else if (attr == 0x3056) v = h;   /* EGL_HEIGHT */
     if (value) *value = v;
     return 1;
 }
-u32 eglSwapBuffers(void *dpy, void *surf) { (void)dpy; native_window_swap(surf); rec(5, 0); return 1; }
+u32 eglSwapBuffers(void *dpy, void *surf) { (void)dpy; trace("swap", (u32)surf, 0, 0); native_window_swap(surf); rec(5, 0); return 1; }
 u32 eglSwapInterval(void *dpy, i32 n) { (void)dpy;(void)n; return 1; }
 i32 eglGetError(void) {i32 e=egl_error;egl_error=0x3000;return e;}
 u32 eglTerminate(void *dpy) { (void)dpy; return 1; }
@@ -131,14 +159,14 @@ unsigned long long eglGetSystemTimeNV(void)
 }
 void *eglGetProcAddress(const char *n);
 void *eglGetCurrentDisplay(void) { return (void *)1; }
-void *eglGetCurrentContext(void) { return (void *)1; }
+void *eglGetCurrentContext(void) { return (void *)current_record()->context; }
 void *eglGetCurrentSurface(i32 r) { (void)r; return (void *)1; }
 
 /* ---------------- GLES2 frame ---------------- */
 void glViewport(i32 x, i32 y, i32 w, i32 h) { i32 p[4] = { x, y, w, h }; emit_iv(2, p, 4); }
 void glClearColor(float r, float g, float b, float a) { float p[4] = { r, g, b, a }; emit_iv(3, (i32 *)p, 4); }
 void glClear(u32 mask) { emit_iv(4, (i32 *)&mask, 1); }
-void glFinish(void) { rec(6, 0); }
+void glFinish(void) { rec(6, 0); native_finish(); }
 void glFlush(void) { rec(6, 0); }
 
 /* ---------------- shaders / programs ---------------- */
@@ -417,7 +445,11 @@ int slog2_register(void) { return 0; }
 
 /* ---- noop stubs for the rest of the exported ABI ---- */
 int glBeginPerfMonitorAMD(void) { static int seen; if(!seen){seen=1;const char msg[]="glbridge: unsupported glBeginPerfMonitorAMD\n";write(2,msg,sizeof(msg)-1);} return 0; }
-void glBindFramebuffer(u32 target,u32 object){u32 p[]={(u32)target,(u32)object};emit_iv(60,(i32 *)p,2);}
+void glBindFramebuffer(u32 target,u32 object){
+#ifdef GLBRIDGE_SCREEN
+    if(object)trace("bind framebuffer",target,object,0);
+#endif
+u32 p[]={(u32)target,(u32)object};emit_iv(60,(i32 *)p,2);}
 void glBindRenderbuffer(u32 target,u32 object){u32 p[]={(u32)target,(u32)object};emit_iv(61,(i32 *)p,2);}
 int glBindVertexArrayOES(void) { static int seen; if(!seen){seen=1;const char msg[]="glbridge: unsupported glBindVertexArrayOES\n";write(2,msg,sizeof(msg)-1);} return 0; }
 void glBlendColor(float r,float g,float b,float a){float v[4]={r,g,b,a};rec(86,16);PART(v,16);}
@@ -462,7 +494,11 @@ int glExtIsProgramBinaryQCOM(void) { static int seen; if(!seen){seen=1;const cha
 int glExtTexObjectStateOverrideiQCOM(void) { static int seen; if(!seen){seen=1;const char msg[]="glbridge: unsupported glExtTexObjectStateOverrideiQCOM\n";write(2,msg,sizeof(msg)-1);} return 0; }
 int glFinishFenceNV(void) { static int seen; if(!seen){seen=1;const char msg[]="glbridge: unsupported glFinishFenceNV\n";write(2,msg,sizeof(msg)-1);} return 0; }
 void glFramebufferRenderbuffer(u32 target,u32 attachment,u32 rbTarget,u32 object){u32 p[]={(u32)target,(u32)attachment,(u32)rbTarget,(u32)object};emit_iv(64,(i32 *)p,4);}
-void glFramebufferTexture2D(u32 target,u32 attachment,u32 textureTarget,u32 object,i32 level){u32 p[]={(u32)target,(u32)attachment,(u32)textureTarget,(u32)object,(u32)level};emit_iv(62,(i32 *)p,5);}
+void glFramebufferTexture2D(u32 target,u32 attachment,u32 textureTarget,u32 object,i32 level){
+#ifdef GLBRIDGE_SCREEN
+    trace("framebuffer texture",attachment,textureTarget,object);
+#endif
+u32 p[]={(u32)target,(u32)attachment,(u32)textureTarget,(u32)object,(u32)level};emit_iv(62,(i32 *)p,5);}
 int glFramebufferTexture3DOES(void) { static int seen; if(!seen){seen=1;const char msg[]="glbridge: unsupported glFramebufferTexture3DOES\n";write(2,msg,sizeof(msg)-1);} return 0; }
 int glGenFencesNV(void) { static int seen; if(!seen){seen=1;const char msg[]="glbridge: unsupported glGenFencesNV\n";write(2,msg,sizeof(msg)-1);} return 0; }
 int glGenPerfMonitorsAMD(void) { static int seen; if(!seen){seen=1;const char msg[]="glbridge: unsupported glGenPerfMonitorsAMD\n";write(2,msg,sizeof(msg)-1);} return 0; }
@@ -529,7 +565,13 @@ int glIsVertexArrayOES(void) { static int seen; if(!seen){seen=1;const char msg[
 int glMapBufferOES(void) { static int seen; if(!seen){seen=1;const char msg[]="glbridge: unsupported glMapBufferOES\n";write(2,msg,sizeof(msg)-1);} return 0; }
 int glMultiDrawArraysEXT(void) { static int seen; if(!seen){seen=1;const char msg[]="glbridge: unsupported glMultiDrawArraysEXT\n";write(2,msg,sizeof(msg)-1);} return 0; }
 int glMultiDrawElementsEXT(void) { static int seen; if(!seen){seen=1;const char msg[]="glbridge: unsupported glMultiDrawElementsEXT\n";write(2,msg,sizeof(msg)-1);} return 0; }
-int glProgramBinaryOES(void) { static int seen; if(!seen){seen=1;const char msg[]="glbridge: unsupported glProgramBinaryOES\n";write(2,msg,sizeof(msg)-1);} return 0; }
+/* Qualcomm program binaries carry their GLSL; the host compiles that. */
+void glProgramBinaryOES(u32 program,u32 format,const void *binary,i32 length)
+{
+    if(length < 0 || !binary) return;
+    u32 h[3]={program,format,(u32)length};
+    rec(139,12+length);PART(h,12);PART(binary,length);
+}
 void glReadPixels(i32 x,i32 y,i32 w,i32 h,u32 format,u32 type,void *pixels)
 {
     /* RGBA8 is the native CWM handoff format used by this bridge. */

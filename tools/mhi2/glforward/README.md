@@ -33,8 +33,10 @@ logs. Raw command capture is opt-in with `MHI2_GL_CAPTURE=/tmp/mhi2-gl-stream.bi
 enables duplicate per-client frame dumps. These expensive diagnostics are off
 during normal use. Production RCC key-panel input now operates the
 radio UI; see [RCC_INPUT.md](../RCC_INPUT.md) for the mouse viewer and evidence.
-Multiple contexts/processes, EGL image sharing and many extension entry points
-remain incomplete.
+Each guest process gets its own host GL context and object namespace, and
+each of its EGL contexts its own GL state (record 119 carries the process id
+and the calling thread's current context). EGL image sharing and many
+extension entry points remain incomplete.
 
 The native display manager submits precompiled NVIDIA shaders. `known_shaders.h`
 contains experimental GLSL translations selected by binary length and FNV-1a
@@ -42,6 +44,15 @@ hash. Vertex arithmetic follows disassembly; fragment blending is reconstructed
 and does not reproduce FX10 quantization. Unknown binaries fail compilation.
 Original captured binaries are in the analysis directory's `qemu/shaders`.
 The Java HMI submits its own GLSL source, which is forwarded unchanged.
+The Qualcomm (mhi2q) clients load `GL_Z400_BINARY_AMD` programs with
+`glProgramBinaryOES`. Each blob carries its GLSL (XOR 0xff, last section),
+so the host compiles that source (`host/program_binary.h`). If a program
+fails to link, the host retries once with every float and int uniform
+declared `highp`: the Adreno compiler accepts uniforms whose precision
+differs between stages, Mesa does not. `check_program_binary.py` checks
+this with synthetic blobs, and `mhi2-glhost --check-program-binaries <dir>`
+compiles a directory of firmware blobs (P5092: 196 of 197 application
+programs link; mandelbox uses non-constant global initializers).
 
 References: [Grate shader decoder](https://github.com/grate-driver/grate/blob/master/src/libcgc/shader.c),
 [fragment ISA](https://github.com/grate-driver/grate/blob/master/docs/fragment-shader-isa.md),

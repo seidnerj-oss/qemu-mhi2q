@@ -32,7 +32,9 @@ extern void abort(void);
 static unsigned record_key;
 static volatile unsigned record_key_state;
 struct ClientAttrib { u32 size, type, norm, stride, buffer, enabled; const void *pointer; };
-struct Record { unsigned char *data; unsigned size, used, capacity, reply;
+/* context: the guest EGL context current on this thread, sent with every
+ * command so the host keeps each context's GL state apart. */
+struct Record { unsigned char *data; unsigned size, used, capacity, reply, context;
     u32 array_buffer, element_buffer; struct ClientAttrib attribs[16]; };
 static void release_record(void *p)
 { struct Record *r=p; if(r){free(r->data);free(r);} }
@@ -140,11 +142,11 @@ static void rec(u32 op,u32 total)
 {
     struct Record *r=current_record();
     if(total>16*1024*1024)abort();
-    unsigned size=20+total;
+    unsigned size=24+total;
     if(size>r->capacity){r->data=realloc(r->data,size);if(!r->data)abort();r->capacity=size;}
     u32 *h=(u32 *)r->data;
-    h[0]=119;h[1]=4;h[2]=getpid();h[3]=op;h[4]=total;
-    r->size=size;r->used=20;r->reply=(op>=100&&op<=109)||op==120||op==121||op==123||op==124||op==126||op==127||op==131||op==132||op==138||(op>=134&&op<=137);
+    h[0]=119;h[1]=8;h[2]=getpid();h[3]=r->context;h[4]=op;h[5]=total;
+    r->size=size;r->used=24;r->reply=(op>=100&&op<=109)||op==120||op==121||op==123||op==124||op==126||op==127||op==131||op==132||op==138||(op>=134&&op<=137);
     if(!total)commit_record(r);
 }
 static void record_part(const void *p,unsigned n)

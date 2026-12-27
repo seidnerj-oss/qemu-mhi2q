@@ -27,6 +27,9 @@
 #include <unistd.h>
 
 #include "known_shaders.h"
+#include "external_texture.h"
+#include "program_binary.h"
+#include <dirent.h>
 
 #define DEFAULT_PORT 5005
 #define DEFAULT_W    800
@@ -38,7 +41,7 @@ static EGLDisplay display;
 static EGLSurface surface;
 static EGLConfig config;
 static int win_w, win_h;
-static uint32_t current_pid;
+static uint32_t current_pid, current_ctx;
 static uint32_t primary_display_pid;
 static GLuint default_gmap[MAXOBJ];
 static GLuint *gmap = default_gmap;        /* guest object id -> real GL object */
@@ -48,14 +51,32 @@ static GLuint *gmap = default_gmap;        /* guest object id -> real GL object 
  * emit premultiplied source, then blend ONE / ONE_MINUS_SRC_ALPHA. Road fill
  * keeps destination alpha. Scope the override to the draw, preserving guest
  * state and keeping shader/program metadata isolated between guest contexts. */
-struct BlendMetadata {
+/* Shader and program metadata belongs to a process's shared object
+ * namespace; the rest is per-context state (one BlendMetadata per guest
+ * EGL context, pointing at its process's object metadata). */
+struct ObjectMetadata {
     uint8_t shader[MAXOBJ], program[MAXOBJ];
+    uint32_t fragment[MAXOBJ];
+    uint8_t external_shader[1 << 16], external_program[1 << 16];
+};
+struct BlendMetadata {
+    uint8_t *shader, *program, *external_shader, *external_program;
+    uint32_t *fragment, active_program;
     void *client_arrays[16];
     unsigned client_array_bytes[16];
     struct MenuTexture *menu;
-    uint32_t fragment[MAXOBJ], active_program;
+    /* GL_TEXTURE_EXTERNAL_OES is mapped to GL_TEXTURE_2D on the host, but
+     * the two are separate bindings per unit in the client's GL. Each
+     * unit's external and 2D textures are kept here and the right one is
+     * bound for texture calls and draws (see select_texture_slot). */
+    GLuint external_texture[8], texture_2d[8];
+    unsigned active_unit;
 };
-static struct BlendMetadata default_blend, *blend = &default_blend;
+static struct ObjectMetadata default_objects;
+static struct BlendMetadata default_blend = {
+    default_objects.shader, default_objects.program, default_objects.external_shader,
+    default_objects.external_program, default_objects.fragment,
+}, *blend = &default_blend;
 
 struct BlendState {
     GLboolean enabled;
@@ -120,6 +141,45 @@ static char *load_firmware_shader(uint64_t hash, uint32_t size, unsigned *mode)
 }
 
 static GLuint M(uint32_t id) { return id < MAXOBJ ? gmap[id] : 0; }
+/* GLES 2 lets glBind* create an object from any unused name, without a
+ * glGen* call first (the display manager binds its layer textures that
+ * way). Bind sites create the host object for a name seen first there. */
+static void mark_external(uint8_t *set, GLuint name) { if (name < (1u << 16)) set[name] = 1; }
+static bool is_external(const uint8_t *set, GLuint name) { return name < (1u << 16) && set[name]; }
+
+/* Bind the active unit's texture for target (external or 2D) on the host,
+ * before a call that operates on that target. */
+static void select_texture_slot(GLenum target)
+{
+    unsigned u = blend->active_unit;
+    if (u >= 8 || (target != TEXTURE_EXTERNAL_OES && target != GL_TEXTURE_2D)) return;
+    glBindTexture(GL_TEXTURE_2D, target == TEXTURE_EXTERNAL_OES ? blend->external_texture[u]
+                                                                 : blend->texture_2d[u]);
+}
+
+/* Before a draw: on each unit, the external texture if the current program
+ * samples external images (and the unit has one), else the 2D texture. */
+static void select_draw_textures(void)
+{
+    GLint program = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+    bool external = is_external(blend->external_program, (GLuint)program);
+    for (unsigned u = 0; u < 8; u++) {
+        GLuint want = external && blend->external_texture[u] ? blend->external_texture[u]
+                                                             : blend->texture_2d[u];
+        if (!want && !blend->external_texture[u]) continue;
+        glActiveTexture(GL_TEXTURE0 + u);
+        glBindTexture(GL_TEXTURE_2D, want);
+    }
+    glActiveTexture(GL_TEXTURE0 + blend->active_unit);
+}
+
+static GLuint bound_name(uint32_t id, void (*gen)(GLsizei, GLuint *))
+{
+    if (!id || id >= MAXOBJ) return 0;
+    if (!gmap[id]) gen(1, &gmap[id]);
+    return gmap[id];
+}
 
 /* read a little-endian i32/u32/f32 from a payload at byte offset */
 static int32_t i32(const uint8_t *p, int off) { int32_t v; memcpy(&v, p + off, 4); return v; }
@@ -159,6 +219,41 @@ static void dump_frame(const char *path)
         if (fclose(f) == 0) rename(temporary, path);
     }
     free(rgba);
+}
+
+/* Op 140 (mhi2q WFD stand-in): a scanned-out Screen buffer {port, width,
+ * height, SCREEN_FORMAT_*, rows top-down}. RGBA8888/RGBX8888 (8/9) rows are
+ * B, G, R, A bytes. Written as <frame path without .ppm>-port<N>.ppm. */
+static void wfd_frame(const uint8_t *p, uint32_t len)
+{
+    if (len < 16) return;
+    uint32_t port, w, h, format;
+    memcpy(&port, p, 4); memcpy(&w, p + 4, 4); memcpy(&h, p + 8, 4); memcpy(&format, p + 12, 4);
+    if ((format != 8 && format != 9) || !w || !h || (uint64_t)w * h * 4 != len - 16) return;
+    char path[4096], temporary[4100];
+    const char *base = frame_path();
+    size_t n = strlen(base);
+    if (n > 4 && !strcmp(base + n - 4, ".ppm")) n -= 4;
+    snprintf(path, sizeof(path), "%.*s-port%u.ppm", (int)n, base, port);
+    snprintf(temporary, sizeof(temporary), "%s.tmp", path);
+    FILE *f = fopen(temporary, "wb");
+    if (!f) return;
+    fprintf(f, "P6\n%u %u\n255\n", w, h);
+    const uint8_t *px = p + 16;
+    for (size_t i = 0; i < (size_t)w * h; i++, px += 4) {
+        uint8_t rgb[3] = {px[2], px[1], px[0]};
+        fwrite(rgb, 1, 3, f);
+    }
+    if (fclose(f) || rename(temporary, path)) return;
+    static unsigned long count;
+    if (count++ < 3 || count % 20 == 0) {
+        fprintf(stderr, "glhost: wfd port %u frame %ux%u (%lu)\n", port, w, h, count);
+        /* MHI2_WFD_KEEP: also keep every 20th frame as -port<N>-<count>.ppm. */
+        if (getenv("MHI2_WFD_KEEP")) {
+            snprintf(temporary, sizeof(temporary), "%.*s-port%u-%lu.ppm", (int)n, base, port, count);
+            link(path, temporary);
+        }
+    }
 }
 
 /* Decoder callbacks only retain images. Publication occurs on the bridge thread. */
@@ -210,8 +305,13 @@ static int read_full(int fd, void *buf, size_t n)
 static void ensure_window(int w, int h)
 {
     if (win) return;
-    if (w <= 0 || w > 8192) w = DEFAULT_W;
-    if (h <= 0 || h > 8192) h = DEFAULT_H;
+    /* A client may issue GL before eglInitialize sends its size; then the
+     * surface takes MHI2_GL_WINDOW ("WxH") or the default. */
+    const char *size = getenv("MHI2_GL_WINDOW");
+    int dw = DEFAULT_W, dh = DEFAULT_H;
+    if (size && sscanf(size, "%dx%d", &dw, &dh) != 2) dw = DEFAULT_W, dh = DEFAULT_H;
+    if (w <= 0 || w > 8192) w = dw;
+    if (h <= 0 || h > 8192) h = dh;
 
     display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, NULL, NULL);
     EGLint major, minor, count;
@@ -241,27 +341,46 @@ static void ensure_window(int w, int h)
     eglSwapBuffers(display, surface);
 }
 
-/* Separate guest processes have separate object namespaces and GL state. */
-static void select_client(uint32_t pid)
+/* Separate guest processes have separate object namespaces and GL state.
+ * Within a process each guest EGL context (the second word of record 119)
+ * has its own host context and state, sharing the process's objects: the
+ * display manager's startup animation leaves GL_TEXTURE1 active in its own
+ * context, which must not change the active unit of its layer context. */
+static void select_client(uint32_t pid, uint32_t ctx)
 {
-    struct Client { uint32_t pid; EGLContext context; EGLSurface surface; GLuint *objects;
-                    struct BlendMetadata *blend; };
-    static struct Client clients[32];
+    struct Client { uint32_t pid, ctx; EGLContext context; EGLSurface surface; GLuint *objects;
+                    struct ObjectMetadata *metadata; struct BlendMetadata *blend; };
+    static struct Client clients[64];
     static unsigned count;
-    if (pid == current_pid) return;
+    if (pid == current_pid && ctx == current_ctx) return;
     ensure_window(0,0);
-    unsigned i;
-    for (i=0;i<count;i++) if (clients[i].pid==pid) break;
+    if (!count)
+        clients[count++]=(struct Client){current_pid,current_ctx,eglGetCurrentContext(),surface,
+                                         gmap,&default_objects,blend};
+    unsigned i, group;
+    for (i=0;i<count;i++) if (clients[i].pid==pid && clients[i].ctx==ctx) break;
+    for (group=0;group<count;group++) if (clients[group].pid==pid) break;
     if (i==count) {
-        if (count==32) { fprintf(stderr,"Too many graphics clients\n"); exit(1); }
+        if (count==64) { fprintf(stderr,"Too many graphics clients\n"); exit(1); }
         const EGLint ca[]={EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE};
         const EGLint pb[]={EGL_WIDTH,win_w,EGL_HEIGHT,win_h,EGL_NONE};
-        clients[i].pid=pid;
-        clients[i].context=eglCreateContext(display,config,EGL_NO_CONTEXT,ca);
-        clients[i].surface=eglCreatePbufferSurface(display,config,pb);
-        clients[i].objects=calloc(MAXOBJ,sizeof(GLuint));
-        clients[i].blend=calloc(1,sizeof(struct BlendMetadata));
-        if (!clients[i].objects || !clients[i].blend || clients[i].context==EGL_NO_CONTEXT || clients[i].surface==EGL_NO_SURFACE) exit(1);
+        struct Client *c=&clients[i];
+        c->pid=pid; c->ctx=ctx;
+        if (group<count) {
+            c->context=eglCreateContext(display,config,clients[group].context,ca);
+            c->surface=clients[group].surface;
+            c->objects=clients[group].objects;
+            c->metadata=clients[group].metadata;
+        } else {
+            c->context=eglCreateContext(display,config,EGL_NO_CONTEXT,ca);
+            c->surface=eglCreatePbufferSurface(display,config,pb);
+            c->objects=calloc(MAXOBJ,sizeof(GLuint));
+            c->metadata=calloc(1,sizeof(struct ObjectMetadata));
+        }
+        c->blend=calloc(1,sizeof(struct BlendMetadata));
+        if (!c->objects || !c->metadata || !c->blend || c->context==EGL_NO_CONTEXT || c->surface==EGL_NO_SURFACE) exit(1);
+        *c->blend=(struct BlendMetadata){c->metadata->shader,c->metadata->program,
+            c->metadata->external_shader,c->metadata->external_program,c->metadata->fragment};
         count++;
     }
     surface=clients[i].surface;
@@ -269,9 +388,99 @@ static void select_client(uint32_t pid)
     gmap=clients[i].objects;
     blend=clients[i].blend;
     current_pid=pid;
+    current_ctx=ctx;
 }
 
 #include "native_frames.h"
+
+/* GLES 3.1 query; the host Mesa provides it, <GLES2/gl2.h> does not declare it. */
+#ifndef GL_TEXTURE_WIDTH
+#define GL_TEXTURE_WIDTH 0x1000
+#define GL_TEXTURE_HEIGHT 0x1001
+#endif
+GL_APICALL void GL_APIENTRY glGetTexLevelParameteriv(GLenum, GLint, GLenum, GLint *);
+
+#include "line_append.h"
+
+/* MHI2_GL_TRACE_DRAWS=<uniform name>: for draws whose program has that
+ * uniform, log the draw state, blending and the program's float uniforms
+ * (the first 80 such draws and every 500th after). */
+static void trace_draw(unsigned op)
+{
+    static const char *want; static int init; static unsigned long count;
+    if (!init) { want = getenv("MHI2_GL_TRACE_DRAWS"); init = 1; }
+    GLint program = 0, fbo = 0, view[4] = {0}, src = 0, dst = 0, uniforms = 0;
+    if (!want) return;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+    if (!program || glGetUniformLocation(program, want) < 0) return;
+    if (count++ >= 80 && count % 500) return;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
+    glGetIntegerv(GL_VIEWPORT, view);
+    glGetIntegerv(GL_BLEND_SRC_RGB, &src); glGetIntegerv(GL_BLEND_DST_RGB, &dst);
+    char line[1024];
+    int n = append(line, sizeof(line), 0, "draw %u pid %u op %u prog %d fbo %d view %d,%d %dx%d blend %d %x/%x",
+                     (unsigned)count, current_pid, op, program, fbo, view[0], view[1], view[2], view[3],
+                     glIsEnabled(GL_BLEND), src, dst);
+    if (program) glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &uniforms);
+    for (GLint i = 0; i < uniforms && n < (int)sizeof(line) - 80; i++) {
+        char name[64]; GLint size; GLenum type; GLfloat v[4];
+        glGetActiveUniform(program, i, sizeof(name), NULL, &size, &type, name);
+        if (type != GL_FLOAT && type != GL_FLOAT_VEC2 && type != GL_FLOAT_VEC4) continue;
+        glGetUniformfv(program, glGetUniformLocation(program, name), v);
+        n = append(line, sizeof(line), n, " %s=%.3g", name, v[0]);
+        if (type != GL_FLOAT) n = append(line, sizeof(line), n, ",%.3g", v[1]);
+        if (type == GL_FLOAT_VEC4) n = append(line, sizeof(line), n, ",%.3g,%.3g", v[2], v[3]);
+    }
+    /* The texture each sampler uniform reads: unit, name, size, filter and
+     * centre texel (read through a temporary framebuffer). */
+    GLint active = 0, saved_fbo = fbo;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+    for (GLint i = 0; i < uniforms && n < (int)sizeof(line) - 120; i++) {
+        char name[64]; GLint size, unit = 0, tex = 0, w = 0, h = 0, minf = 0; GLenum type;
+        glGetActiveUniform(program, i, sizeof(name), NULL, &size, &type, name);
+        if (type != GL_SAMPLER_2D) continue;
+        glGetUniformiv(program, glGetUniformLocation(program, name), &unit);
+        glActiveTexture(GL_TEXTURE0 + unit);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+        unsigned char texel[4] = {0};
+        if (tex) {
+            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
+            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
+            glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &minf);
+            GLuint tmp; glGenFramebuffers(1, &tmp); glBindFramebuffer(GL_FRAMEBUFFER, tmp);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+                glReadPixels(w / 2, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, texel);
+            glBindFramebuffer(GL_FRAMEBUFFER, saved_fbo); glDeleteFramebuffers(1, &tmp);
+        }
+        n = append(line, sizeof(line), n, " %s@%d=unit%d tex %d %dx%d min %x texel %02x%02x%02x%02x",
+                      name, glGetUniformLocation(program, name), unit, tex, w, h, minf,
+                      texel[0], texel[1], texel[2], texel[3]);
+    }
+    /* Every unit with a 2D texture bound, in case the sampler's unit is not
+     * where the client bound its texture. */
+    for (GLint u = 0; u < 8 && n < (int)sizeof(line) - 40; u++) {
+        GLint tex = 0;
+        glActiveTexture(GL_TEXTURE0 + u);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+        if (tex) n = append(line, sizeof(line), n, " unit%d=tex%d", u, tex);
+    }
+    n = append(line, sizeof(line), n, " active=%d", active - GL_TEXTURE0);
+    glActiveTexture(active);
+    for (GLuint a = 0; a < 2 && n < (int)sizeof(line) - 80; a++) {
+        GLint on = 0, buffer = 0, size = 0, type = 0, stride = 0; void *pointer = NULL;
+        glGetVertexAttribiv(a, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &on);
+        glGetVertexAttribiv(a, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &buffer);
+        glGetVertexAttribiv(a, GL_VERTEX_ATTRIB_ARRAY_SIZE, &size);
+        glGetVertexAttribiv(a, GL_VERTEX_ATTRIB_ARRAY_TYPE, &type);
+        glGetVertexAttribiv(a, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &stride);
+        glGetVertexAttribPointerv(a, GL_VERTEX_ATTRIB_ARRAY_POINTER, &pointer);
+        n = append(line, sizeof(line), n, " attr%u %d buf %d %dx%x stride %d at %p",
+                      a, on, buffer, size, type, stride, pointer);
+    }
+    fprintf(stderr, "%s\n", line);
+}
+
 
 static void pump_events(void) {}
 
@@ -357,13 +566,14 @@ static int valid_record(uint32_t op,uint32_t len,const uint8_t *p)
         [106]=5,
         [107]=5,
         [108]=9,
-        [109]=5,
-        [119]=5
+        [109]=5
     };
     if(op==134)return (len==12 || (len==16 && u32(p,12)<=1)) && u32(p,4)>0 && u32(p,4)<=2048 && u32(p,8)>0 && u32(p,8)<=2048;
     if(op==135)return len>8 && len<=VIDEO_MAX_PACKET+8 && u32(p,4)==len-8;
     if(op==136)return len==68;
     if(op==137)return len==4;
+    if(op==140)return len>=16 && u32(p,4)>0 && u32(p,4)<=4096 && u32(p,8)>0 && u32(p,8)<=4096 &&
+        (uint64_t)u32(p,4)*u32(p,8)*4==len-16;
     if(op==131)return len==28 && i32(p,8)>0 && i32(p,8)<=2048 &&
         i32(p,12)>0 && i32(p,12)<=2048 && u32(p,16)==GL_RGBA && u32(p,20)==GL_UNSIGNED_BYTE;
     if(op==132)return len==12 && u32(p,4)>0 && u32(p,4)<=2048 && u32(p,8)>0 && u32(p,8)<=2048;
@@ -381,6 +591,8 @@ static int valid_record(uint32_t op,uint32_t len,const uint8_t *p)
     if(op==125)return len==4 && u32(p,0)==1;
     if(op==120)return len==24 && i32(p,8)>0 && i32(p,8)<=2048 &&
         i32(p,12)>0 && i32(p,12)<=2048 && u32(p,16)==GL_RGBA && u32(p,20)==GL_UNSIGNED_BYTE;
+    if(op==139)return len>=12 && u32(p,0)<MAXOBJ && u32(p,8)==len-12;
+    if(op==119)return len==4 || len==8;
     if(op>=120)return 0;
     if(sizes[op] && len!=(unsigned)sizes[op]-1)return 0;
     if(op==7 || op==10 || op==12 || op==13)return u32(p,0)<MAXOBJ;
@@ -411,7 +623,7 @@ static void serve(int cfd)
     uint8_t *p = NULL;
     size_t cap = 0;
     unsigned long frames = 0;
-    uint32_t request_pid = 0;
+    uint32_t request_pid = 0, request_ctx = 0;
     const char *capture_path=getenv("MHI2_GL_CAPTURE");
     FILE *capture = capture_path && *capture_path ? fopen(capture_path, "wb") : NULL;
     bool trace = getenv("MHI2_GL_TRACE") != NULL;
@@ -441,8 +653,25 @@ static void serve(int cfd)
         /* Encoder traffic has no GL state. Polling must not flush another
          * client's renderer by repeatedly making the encoder owner's context
          * current. Owner selection takes effect lazily for graphics commands. */
-        if(op!=119 && op!=122 && op!=126 && op!=127 && !(op>=134&&op<=137))select_client(request_pid);
+        if(op!=119 && op!=122 && op!=126 && op!=127 && !(op>=134&&op<=137))select_client(request_pid,request_ctx);
 
+        /* MHI2_GL_TRACE_CALLS=<uniform name>: log glUseProgram, glUniform1i(v),
+         * glActiveTexture, glBindTexture and glTexImage2D while the current
+         * program has that uniform (first 600), with the client pid. */
+        { static const char *want; static int init; static unsigned count;
+          if (!init) { want = getenv("MHI2_GL_TRACE_CALLS"); init = 1; }
+          GLint prog = 0;
+          if (want && count < 600 &&
+              (op == 13 || op == 30 || op == 51 || op == 52 || op == 54 || op == 80) && len >= 4) {
+              glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
+              GLuint next = op == 13 ? M(u32(p,0)) : 0;
+              if ((prog && glGetUniformLocation(prog, want) >= 0) ||
+                  (next && glGetUniformLocation(next, want) >= 0))
+                  fprintf(stderr, "call %u pid %u op %u %#x %#x %#x prog %d active %u\n", count++,
+                          current_pid, op, u32(p,0), len >= 8 ? u32(p,4) : 0,
+                          op == 52 && len >= 16 ? u32(p,12) << 16 | u32(p,16) : 0,
+                          prog, blend->active_unit);
+          } }
         switch (op) {
         case 134: case 135: case 136: case 137: {
             uint32_t status=0;
@@ -454,7 +683,7 @@ static void serve(int cfd)
             if(write(STDOUT_FILENO,&status,4)!=4)return;
             break;
         }
-        case 119: request_pid=u32(p,0); break;
+        case 119: request_pid=u32(p,0); request_ctx=len>=8?u32(p,4):0; break;
         case 125: primary_display_pid=current_pid;break;
         case 122: encoder_close(request_pid,u32(p,0));break;
         case 123: case 124: {
@@ -486,6 +715,7 @@ static void serve(int cfd)
             break;
         }
         case 133: native_frame_remove(u32(p,0));break;
+        case 140: wfd_frame(p, len); break;
         case 120: case 131: {
             size_t size=(size_t)u32(p,8)*u32(p,12)*4;
             unsigned char *pixels=calloc(1,size);if(!pixels)return;
@@ -527,7 +757,10 @@ static void serve(int cfd)
             char path[128];snprintf(path,sizeof(path),"/tmp/mhi2-source-%u.glsl",id);
             FILE *f=fopen(path,"wb");if(f){fwrite(src,1,sl,f);fclose(f);}
             blend->shader[id]=0;
-            glShaderSource(M(id), 1, &src, &sl); } break;
+            char *plain = external_to_2d(src, sl);
+            if (plain) { const GLchar *text = plain; glShaderSource(M(id), 1, &text, NULL); free(plain);
+                         mark_external(blend->external_shader, M(id)); }
+            else glShaderSource(M(id), 1, &src, &sl); } break;
         case 9:  glCompileShader(M(u32(p,0))); check_shader("compile", M(u32(p,0)), 0); break;
         case 10:
             blend->program[u32(p,0)]=0;blend->fragment[u32(p,0)]=0;
@@ -539,6 +772,10 @@ static void serve(int cfd)
         }
         case 12:
             glLinkProgram(M(u32(p,0))); check_shader("link", M(u32(p,0)), 1);
+            { GLuint shaders[8]; GLsizei n = 0;
+              glGetAttachedShaders(M(u32(p,0)), 8, &n, shaders);
+              for (GLsizei i = 0; i < n; i++)
+                  if (is_external(blend->external_shader, shaders[i])) mark_external(blend->external_program, M(u32(p,0))); }
             blend->program[u32(p,0)]=blend->shader[blend->fragment[u32(p,0)]];break;
         case 13: {
             uint32_t id=u32(p,0);GLint active=0;
@@ -554,7 +791,7 @@ static void serve(int cfd)
             uint32_t n = u32(p,0);
             for (uint32_t i = 0; i < n; i++) { GLuint b; glGenBuffers(1, &b); gmap[u32(p,4+i*4)] = b; }
             } break;
-        case 16: glBindBuffer(u32(p,0), M(u32(p,4))); break;
+        case 16: glBindBuffer(u32(p,0), bound_name(u32(p,4), glGenBuffers)); break;
         case 17: { /* glBufferData {target, size, usage, data} */
             uint32_t tgt = u32(p,0), sz = u32(p,4), usage = u32(p,8);
             const void *data = (len >= 12 + sz && sz) ? (p + 12) : NULL;
@@ -623,6 +860,8 @@ static void serve(int cfd)
             unsigned mode=blend->program[blend->active_program];
             struct BlendState saved;
             begin_binary_blend(mode,&saved);
+            select_draw_textures();
+            trace_draw(op);
             if(op==31)glDrawArrays(u32(p,0),i32(p,4),i32(p,8));
             else if(op==129){GLint binding;glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING,&binding);
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,0);glDrawElements(u32(p,0),i32(p,4),u32(p,8),p+16);
@@ -666,22 +905,30 @@ static void serve(int cfd)
         case 50: { uint32_t n = u32(p,0);
             for (uint32_t i = 0; i < n; i++) { GLuint t; glGenTextures(1, &t); gmap[u32(p,4+i*4)] = t; }
             } break;
-        case 51: glBindTexture(u32(p,0), M(u32(p,4))); break;
+        case 51: { GLuint name = bound_name(u32(p,4), glGenTextures);
+                 unsigned u = blend->active_unit;
+                 if (u < 8 && u32(p,0) == TEXTURE_EXTERNAL_OES) blend->external_texture[u] = name;
+                 else if (u < 8 && u32(p,0) == GL_TEXTURE_2D) blend->texture_2d[u] = name;
+                 glBindTexture(tex_target(u32(p,0)), name);
+                 if (u32(p,0) == TEXTURE_EXTERNAL_OES && name) external_texture_defaults();
+                 break; }
         case 52: { /* glTexImage2D {target,level,ifmt,w,h,border,fmt,type,size,data} */
             uint32_t sz = u32(p,32);
             if (menu_texture_upload(52,p,len)) break;
-            glTexImage2D(u32(p,0), i32(p,4), i32(p,8), i32(p,12), i32(p,16), i32(p,20),
+            select_texture_slot(u32(p,0));
+            glTexImage2D(tex_target(u32(p,0)), i32(p,4), i32(p,8), i32(p,12), i32(p,16), i32(p,20),
                          u32(p,24), u32(p,28), (sz && len >= 36 + sz) ? (p + 36) : NULL); } break;
-        case 53: glTexParameteri(u32(p,0), u32(p,4), i32(p,8)); break;
-        case 54: glActiveTexture(u32(p,0)); break;
+        case 53: select_texture_slot(u32(p,0)); glTexParameteri(tex_target(u32(p,0)), u32(p,4), i32(p,8)); break;
+        case 54: glActiveTexture(u32(p,0)); blend->active_unit = u32(p,0) - GL_TEXTURE0; break;
         case 55: glPixelStorei(u32(p,0), i32(p,4)); break;
         case 56: { /* glTexSubImage2D {target,level,x,y,w,h,fmt,type,size,data} */
             uint32_t sz = u32(p,32);
             if (menu_texture_upload(56,p,len)) break;
-            glTexSubImage2D(u32(p,0), i32(p,4), i32(p,8), i32(p,12), i32(p,16), i32(p,20),
+            select_texture_slot(u32(p,0));
+            glTexSubImage2D(tex_target(u32(p,0)), i32(p,4), i32(p,8), i32(p,12), i32(p,16), i32(p,20),
                             u32(p,24), u32(p,28), (sz && len >= 36 + sz) ? (p + 36) : NULL); } break;
-        case 57: glGenerateMipmap(u32(p,0)); break;
-        case 58: { float v; memcpy(&v, p+8, 4); glTexParameterf(u32(p,0), u32(p,4), v); } break;
+        case 57: select_texture_slot(u32(p,0)); glGenerateMipmap(tex_target(u32(p,0))); break;
+        case 58: { float v; memcpy(&v, p+8, 4); select_texture_slot(u32(p,0)); glTexParameterf(tex_target(u32(p,0)), u32(p,4), v); } break;
 
         case 110: {
             static unsigned binary_id;
@@ -717,8 +964,39 @@ static void serve(int cfd)
                     matched = true;
                 }
             }
-            if (!matched) fprintf(stderr,"UNSUPPORTED NVIDIA shader hash=%016llx\n",(unsigned long long)hash);
+            /* Qualcomm (Kanzi and EAL): one Z400 blob for a vertex and a
+             * fragment shader, which carries both sources like a
+             * glProgramBinaryOES blob. Handles come in either order. */
+            char *vs, *fs;
+            if (!matched && count == 2 && format == PROGRAM_BINARY_Z400 &&
+                program_binary_sources(binary, size, &vs, &fs)) {
+                for (unsigned i = 0; i < 2; i++) {
+                    uint32_t id = u32(p, 12 + i*4);
+                    GLint type = 0;
+                    glGetShaderiv(M(id), GL_SHADER_TYPE, &type);
+                    char *text = type == GL_VERTEX_SHADER ? vs : fs;
+                    char *plain = external_to_2d(text, -1);
+                    if (plain) mark_external(blend->external_shader, M(id));
+                    const char *source = plain ? plain : text;
+                    glShaderSource(M(id), 1, &source, NULL);
+                    glCompileShader(M(id));
+                    check_shader("shader binary source", M(id), 0);
+                    free(plain);
+                }
+                free(vs); free(fs);
+                matched = true;
+            }
+            if (!matched) fprintf(stderr,"UNSUPPORTED shader binary format=%x count=%u hash=%016llx\n",
+                                  format,count,(unsigned long long)hash);
 
+            break;
+        }
+        case 139: {
+            /* glProgramBinaryOES: program, format, length, blob */
+            uint32_t format=u32(p,4), size=u32(p,8);
+            if (format != PROGRAM_BINARY_Z400 || !program_binary_link(M(u32(p,0)), p+12, size))
+                fprintf(stderr,"UNSUPPORTED program binary format=%x size=%u\n",format,size);
+            else if (program_binary_external) mark_external(blend->external_program, M(u32(p,0)));
             break;
         }
         case 104: {
@@ -774,9 +1052,9 @@ static void serve(int cfd)
             if (write(STDOUT_FILENO,&out,4) != 4) return;
             break;
         }
-        case 60: glBindFramebuffer(u32(p,0),M(u32(p,4))); break;
-        case 61: glBindRenderbuffer(u32(p,0),M(u32(p,4))); break;
-        case 62: glFramebufferTexture2D(u32(p,0),u32(p,4),u32(p,8),M(u32(p,12)),i32(p,16)); break;
+        case 60: glBindFramebuffer(u32(p,0),bound_name(u32(p,4), glGenFramebuffers)); break;
+        case 61: glBindRenderbuffer(u32(p,0),bound_name(u32(p,4), glGenRenderbuffers)); break;
+        case 62: glFramebufferTexture2D(u32(p,0),u32(p,4),tex_target(u32(p,8)),M(u32(p,12)),i32(p,16)); break;
         case 63: glRenderbufferStorage(u32(p,0),u32(p,4),i32(p,8),i32(p,12)); break;
         case 64: glFramebufferRenderbuffer(u32(p,0),u32(p,4),u32(p,8),M(u32(p,12))); break;
         case 65: glScissor(i32(p,0),i32(p,4),i32(p,8),i32(p,12)); break;
@@ -840,6 +1118,33 @@ int main(int argc, char **argv)
         }
         fprintf(stderr, "glhost: %zu translated shaders checked, %d failed\n",
                 sizeof(shaders) / sizeof(shaders[0]), failed);
+        return failed != 0;
+    }
+    if (argc == 3 && strcmp(argv[1], "--check-program-binaries") == 0) {
+        /* Compile and link every Z400 blob (*.bin) in a directory. */
+        ensure_window(DEFAULT_W, DEFAULT_H);
+        DIR *dir = opendir(argv[2]);
+        if (!dir) { perror(argv[2]); return 2; }
+        int checked = 0, failed = 0;
+        struct dirent *entry;
+        while ((entry = readdir(dir))) {
+            size_t n = strlen(entry->d_name);
+            if (n < 5 || strcmp(entry->d_name + n - 4, ".bin")) continue;
+            char path[4096];
+            snprintf(path, sizeof(path), "%s/%s", argv[2], entry->d_name);
+            FILE *f = fopen(path, "rb");
+            if (!f) { perror(path); failed++; continue; }
+            static uint8_t blob[1 << 20];
+            size_t size = fread(blob, 1, sizeof(blob), f);
+            fclose(f);
+            GLuint program = glCreateProgram();
+            bool ok = program_binary_link(program, blob, size);
+            glDeleteProgram(program);
+            checked++;
+            if (!ok) { failed++; fprintf(stderr, "FAILED %s\n", entry->d_name); }
+        }
+        closedir(dir);
+        fprintf(stderr, "glhost: %d program binaries checked, %d failed\n", checked, failed);
         return failed != 0;
     }
     serve(STDIN_FILENO);

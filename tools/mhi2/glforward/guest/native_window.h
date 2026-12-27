@@ -89,6 +89,12 @@ fail:
     }
     free(s);return 0;
 }
+static void native_window_size(void *surface, i32 *width, i32 *height)
+{
+    if ((u32)surface <= 1) return;
+    struct NativeWindow *s = surface;
+    *width = s->buffers[0].width; *height = s->buffers[0].height;
+}
 static void native_window_swap(void *surface)
 {
     if((u32)surface<=1)return;
@@ -105,6 +111,9 @@ static void native_window_swap(void *surface)
     int r=native.swap(s->window,1,s->index,0,0,fence);
     if(!r)native.get_surface(s->window,&s->index,0,0);
 }
+/* CWM windows publish on swap only. */
+static void native_finish(void) {}
+static void native_make_current(void *draw) { (void)draw; }
 static void native_window_destroy(void *surface)
 {
     if((u32)surface<=1)return;

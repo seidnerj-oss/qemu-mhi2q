@@ -22,27 +22,27 @@ static void check_pixel(GLuint texture,unsigned red,unsigned green,unsigned blue
 }
 int main(void)
 {
-    ensure_window(8,8);select_client(100);
+    ensure_window(8,8);select_client(100,0);
     native_frame_store(17,8,8,capture(1,0,0));
-    select_client(200);
+    select_client(200,0);
     GLuint tex;glGenTextures(1,&tex);glBindTexture(GL_TEXTURE_2D,tex);
     glPixelStorei(GL_UNPACK_ALIGNMENT,8);
     assert(native_frame_upload(17,8,8));check_pixel(tex,255,0,0);
     GLint alignment;glGetIntegerv(GL_UNPACK_ALIGNMENT,&alignment);assert(alignment==8);
     assert(!native_frame_upload(17,7,8)&&!native_frame_upload(18,8,8));
     native_frame_remove(17);assert(native_frame_upload(17,8,8)); /* reader isn't owner */
-    select_client(100);native_frame_store(17,8,8,capture(0,0,1));
-    select_client(200);assert(native_frame_upload(17,8,8));check_pixel(tex,0,0,255);
-    select_client(100);native_frame_remove(17);
-    select_client(200);assert(!native_frame_upload(17,8,8));
+    select_client(100,0);native_frame_store(17,8,8,capture(0,0,1));
+    select_client(200,0);assert(native_frame_upload(17,8,8));check_pixel(tex,0,0,255);
+    select_client(100,0);native_frame_remove(17);
+    select_client(200,0);assert(!native_frame_upload(17,8,8));
     /* A hole before an existing entry must not leave duplicate stale frames. */
-    select_client(100);
+    select_client(100,0);
     native_frame_store(1,8,8,capture(1,0,0));native_frame_store(2,8,8,capture(1,0,0));
     native_frame_remove(1);native_frame_store(2,8,8,capture(0,1,0));
     unsigned copies=0;for(unsigned i=0;i<16;i++)copies+=native_frames[i].pixels&&native_frames[i].id==2;
     assert(copies==1);
-    select_client(200);assert(native_frame_upload(2,8,8));check_pixel(tex,0,255,0);
-    select_client(100);native_frame_remove(2);
+    select_client(200,0);assert(native_frame_upload(2,8,8));check_pixel(tex,0,255,0);
+    select_client(100,0);native_frame_remove(2);
     uint32_t request[7]={0,0,8,8,GL_RGBA,GL_UNSIGNED_BYTE,2};
     assert(valid_record(131,28,(uint8_t *)request));
     assert(!valid_record(131,24,(uint8_t *)request));
