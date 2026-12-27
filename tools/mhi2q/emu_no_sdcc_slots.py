@@ -5,9 +5,10 @@
 startup.sh starts devb-sdmmc-rim-msmsdcc for the two SD card slots
 ("sdio idx=1" and "sdio idx=2", four lines for two board revisions) and
 io-sdiorm-mib2-qc for the WLAN SDIO slot (SDCC4, 0x121C0000). The emulator
-models only SDCC1 (the eMMC), so the SD slot drivers die with SIGSEGV
-(mapaddr 0, inside a shared library) and leave core files on /mnt/ota, and
-the WLAN driver retries commands that time out for the rest of the boot.
+models SDCC1 (the eMMC) and SDCC4 with no card, but not the SD slots, so
+their drivers die with SIGSEGV (mapaddr 0, inside a shared library) and
+leave core files on /mnt/ota. The WLAN driver's probe times out; on
+arm64 hosts it may still die with SIGFPE when restarted.
 
 This module replaces each driver name with ':' padded to the same length,
 so the line runs the shell no-op with the same arguments. The eMMC driver

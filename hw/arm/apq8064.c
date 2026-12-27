@@ -204,6 +204,8 @@ static void apq8064_init(Object *obj)
     }
     object_initialize_child(obj, "sdc1", &s->sdc1, TYPE_QCOM_SDCC);
     object_initialize_child(obj, "sdc1-bam", &s->sdc1_bam, TYPE_QCOM_BAM);
+    object_initialize_child(obj, "sdc4", &s->sdc4, TYPE_QCOM_SDCC);
+    object_initialize_child(obj, "sdc4-bam", &s->sdc4_bam, TYPE_QCOM_BAM);
 }
 
 
@@ -251,6 +253,28 @@ static const MemoryRegionOps apq8064_apcs_ipc_ops = {
 };
 
 
+
+/* An SDCC with its DML and its BAM, mapped and wired to the GIC. */
+static bool apq8064_realize_sdcc(QcomSdccState *sdcc, QcomBamState *bam,
+                                 hwaddr base, hwaddr bam_base, int irq,
+                                 int bam_irq, DeviceState *gic, Error **errp)
+{
+    qdev_prop_set_uint32(DEVICE(bam), "num-pipes", APQ8064_SDC1_BAM_PIPES);
+    object_property_set_link(OBJECT(bam), "memory",
+                             OBJECT(get_system_memory()), &error_abort);
+    if (!sysbus_realize(SYS_BUS_DEVICE(bam), errp)) {
+        return false;
+    }
+    sysbus_mmio_map(SYS_BUS_DEVICE(bam), 0, bam_base);
+    sysbus_connect_irq(SYS_BUS_DEVICE(bam), 0, qdev_get_gpio_in(gic, bam_irq));
+    object_property_set_link(OBJECT(sdcc), "bam", OBJECT(bam), &error_abort);
+    if (!sysbus_realize(SYS_BUS_DEVICE(sdcc), errp)) {
+        return false;
+    }
+    sysbus_mmio_map(SYS_BUS_DEVICE(sdcc), 0, base);
+    sysbus_connect_irq(SYS_BUS_DEVICE(sdcc), 0, qdev_get_gpio_in(gic, irq));
+    return true;
+}
 
 static void apq8064_realize(DeviceState *dev, Error **errp)
 {
@@ -460,24 +484,23 @@ static void apq8064_realize(DeviceState *dev, Error **errp)
      * as in the upstream Linux qcom-apq8064.dtsi. The BAM's pipe count is
      * UNVERIFIED; startup uses pipes 0 and 1.
      */
-    qdev_prop_set_uint32(DEVICE(&s->sdc1_bam), "num-pipes",
-                         APQ8064_SDC1_BAM_PIPES);
-    object_property_set_link(OBJECT(&s->sdc1_bam), "memory",
-                             OBJECT(get_system_memory()), &error_abort);
-    if (!sysbus_realize(SYS_BUS_DEVICE(&s->sdc1_bam), errp)) {
+    if (!apq8064_realize_sdcc(&s->sdc1, &s->sdc1_bam, APQ8064_SDC1,
+                              APQ8064_SDC1_BAM, APQ8064_SDC1_IRQ,
+                              APQ8064_SDC1_BAM_IRQ, gic, errp)) {
         return;
     }
-    sysbus_mmio_map(SYS_BUS_DEVICE(&s->sdc1_bam), 0, APQ8064_SDC1_BAM);
-    sysbus_connect_irq(SYS_BUS_DEVICE(&s->sdc1_bam), 0,
-                       qdev_get_gpio_in(gic, APQ8064_SDC1_BAM_IRQ));
-    object_property_set_link(OBJECT(&s->sdc1), "bam", OBJECT(&s->sdc1_bam),
-                             &error_abort);
-    if (!sysbus_realize(SYS_BUS_DEVICE(&s->sdc1), errp)) {
+    /*
+     * SDCC4, the WLAN/BT SDIO slot, with an empty bus: commands time out
+     * as on a unit without the chip. Unmodeled, its registers read 0 and
+     * io-sdiorm-mib2-qc dumped core each time reset_bt.sh restarted it.
+     * SPI 101 matches the driver's irq=0x85; the BAM's SPI 95 and pipe
+     * count are UNVERIFIED (Linux apq8064 numbering).
+     */
+    if (!apq8064_realize_sdcc(&s->sdc4, &s->sdc4_bam, APQ8064_SDC4,
+                              APQ8064_SDC4_BAM, APQ8064_SDC4_IRQ,
+                              APQ8064_SDC4_BAM_IRQ, gic, errp)) {
         return;
     }
-    sysbus_mmio_map(SYS_BUS_DEVICE(&s->sdc1), 0, APQ8064_SDC1);
-    sysbus_connect_irq(SYS_BUS_DEVICE(&s->sdc1), 0,
-                       qdev_get_gpio_in(gic, APQ8064_SDC1_IRQ));
 
     /*
      * Opt-in RPM stand-in. Off by default: with qcore running, the eMMC

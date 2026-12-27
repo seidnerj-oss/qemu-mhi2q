@@ -122,8 +122,8 @@ it now starts after the sec-30 block's 26 s sleep.
 model: startup.sh starts devb-sdmmc for the two SD card slots (sdio
 idx=1/2) and io-sdiorm for WLAN SDIO (SDCC4, 0x121C0000). The SD slot
 drivers died with SIGSEGV (mapaddr 0, in a shared library) and left
-core files on /mnt/ota; the WLAN driver retried timed-out commands
-(_sdio_send_command ETIMEDOUT) for the rest of the boot. The option
+core files on /mnt/ota. SDCC4 is modeled as an empty slot, so the WLAN
+driver's commands time out as on a unit without the chip. The option
 replaces those six driver names with `:` of the same length. The eMMC
 driver (idx=0, from start_qcore.sh) is untouched.
 
@@ -134,7 +134,7 @@ and file write failed with ENOSPC (core dumps, error logs, systracker).
 `tools/mhi2/qnx6_image.py` now sizes the bitmap for the whole partition,
 and ota is 512 MiB (the unit's size is UNVERIFIED).
 
-Tests: `tests/qtest/mhi2q-test.c`, 27 cases (UART_DM, KPSS timer and STS,
+Tests: `tests/qtest/mhi2q-test.c`, 28 cases (UART_DM, KPSS timer and STS,
 SSBI PMIC, EBI1, timetick, SCM call, ACC, SMEM socinfo and BCT, SFPB
 mutex, BAM registers, SDCC DMA reads including a read that waits for
 descriptors, FIFO read, DATALENGTH width, eMMC OCR and R1b PROGDONE), and
@@ -242,7 +242,7 @@ GIC ID = SPI + 32. Sources: the base-to-IRQ table in the firmware's
 | SDC1 / its BAM | - | SPI 104 / 98 | - | SPI 104 / 98 |
 | KPSS DGT, GPT0, GPT1 | - | PPI 1, 2, 3 | - | PPI 17, 18, 19 (GIC IDs) |
 | USB EHCI 0x12500000, 0x12520000 | - | - | 132, 220 | not modeled |
-| WLAN SDIO 0x121C0000 | - | - | 0x85 | not modeled |
+| WLAN SDIO 0x121C0000 | - | - | 0x85 | SPI 101 (BAM SPI 95), empty slot |
 
 Disagreement: Linux places GSBI5's UART at 0x1a240000 with SPI 154, while
 the firmware has a port at 0x16440000 with GIC ID 186 (SPI 154). The model

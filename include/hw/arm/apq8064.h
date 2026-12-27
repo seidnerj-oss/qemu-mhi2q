@@ -48,6 +48,11 @@
 #define APQ8064_SDC1_BAM_PIPES  6
 #define APQ8064_SDC1_IRQ        104
 #define APQ8064_SDC1_BAM_IRQ    98
+/* SDC4 is the WLAN/BT SDIO slot; io-sdiorm-mib2-qc takes irq=0x85. */
+#define APQ8064_SDC4            0x121c0000
+#define APQ8064_SDC4_BAM        0x121c2000
+#define APQ8064_SDC4_IRQ        101
+#define APQ8064_SDC4_BAM_IRQ    95
 
 #define TYPE_APQ8064 "apq8064"
 OBJECT_DECLARE_SIMPLE_TYPE(APQ8064State, APQ8064)
@@ -67,6 +72,9 @@ struct APQ8064State {
     /* SDC1 carries the eMMC; boards attach the card to its "sd-bus". */
     QcomSdccState sdc1;
     QcomBamState sdc1_bam;
+    /* SDC4 has no card: the emulator has no WLAN/BT chip. */
+    QcomSdccState sdc4;
+    QcomBamState sdc4_bam;
 
     /* RPM stand-in: acknowledges requests rung on the APCS IPC doorbell. */
     bool rpm;

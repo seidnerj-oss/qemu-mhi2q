@@ -53,6 +53,9 @@
 #define EBI1_CH1        0x00d40000
 
 #define SDC1            0x12400000
+#define SDC4            0x121c0000
+#define SDC4_BAM        0x121c2000
+#define SDC4_GIC_IRQ    (32 + 101)
 #define SDCC_ARGUMENT   0x08
 #define SDCC_COMMAND    0x0c
 #define SDCC_RESPONSE0  0x14
@@ -60,6 +63,7 @@
 #define SDCC_DATACTRL   0x2c
 #define SDCC_STATUS     0x34
 #define SDCC_CLEAR      0x38
+#define SDCC_MASK0      0x3c
 #define SDCC_FIFO       0x80
 #define SDCC_DML_CONFIG         0x800
 #define SDCC_DML_PRODUCER_START 0x80c
@@ -69,6 +73,7 @@
 #define CMD_ENABLE      (1 << 10)
 #define CMD_PROGENA     (1 << 11)
 #define CMD_DAT         (1 << 12)
+#define ST_CMDTIMEOUT   (1 << 2)
 #define ST_CMDRESPEND   (1 << 6)
 #define ST_CMDSENT      (1 << 7)
 #define ST_DATAEND      (1 << 8)
@@ -700,6 +705,31 @@ static void test_ebi1_reports_ram(void)
     fixture_teardown(&f);
 }
 
+/*
+ * SDCC4 (the WLAN/BT SDIO slot) is an SDCC with no card: io-sdiorm's CMD5
+ * probe must end in a command timeout, signaled on SPI 101 (irq=0x85 on
+ * its command line). Unmodeled, the slot read 0 and the driver crashed.
+ */
+static void test_sdcc4_no_card(void)
+{
+    Fixture f;
+
+    fixture_setup(&f);
+    qtest_writeb(f.qts, GICD_ITARGETSR(SDC4_GIC_IRQ), 1);
+    g_assert_cmpuint(qtest_readl(f.qts, SDC4_BAM + BAM_NUM_PIPES), !=, 0);
+    qtest_writel(f.qts, SDC4 + SDCC_MASK0, ST_CMDTIMEOUT);
+    qtest_writel(f.qts, SDC4 + SDCC_ARGUMENT, 0);
+    qtest_writel(f.qts, SDC4 + SDCC_COMMAND, 5 | CMD_RESPONSE | CMD_ENABLE);
+    g_assert_cmphex(qtest_readl(f.qts, SDC4 + SDCC_STATUS) &
+                    (ST_CMDTIMEOUT | ST_CMDRESPEND), ==, ST_CMDTIMEOUT);
+    g_assert_true(gic_pending(f.qts, SDC4_GIC_IRQ));
+
+    qtest_writel(f.qts, SDC4 + SDCC_CLEAR, ST_CMDTIMEOUT);
+    g_assert_cmphex(qtest_readl(f.qts, SDC4 + SDCC_STATUS), ==, 0);
+    gic_clear_pending(f.qts, SDC4_GIC_IRQ);
+    fixture_teardown(&f);
+}
+
 static uint32_t emmc_cmd(QTestState *qts, uint32_t cmd, uint32_t arg)
 {
     uint32_t done = (cmd & CMD_RESPONSE) ? ST_CMDRESPEND : ST_CMDSENT;
@@ -1210,6 +1240,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mhi2q/sdcc/write-auto-prog-done",
                    test_sdcc_write_auto_prog_done);
     qtest_add_func("/mhi2q/sdcc/datalength", test_sdcc_datalength);
+    qtest_add_func("/mhi2q/sdcc4/no-card", test_sdcc4_no_card);
     qtest_add_func("/mhi2q/sdcc/emmc-ocr-progdone",
                    test_sdcc_emmc_ocr_progdone);
 
