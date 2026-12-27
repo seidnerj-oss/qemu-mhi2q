@@ -296,3 +296,7 @@ config K230_DECOMP_GZIP
     bool
 
 source macio/Kconfig
+
+config OS81118_INIC
+    bool
+    depends on I2C

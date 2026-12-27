@@ -460,3 +460,9 @@ launch_update_write(void) ""
 vmlaunch_reset_enter(void) ""
 vm_launchupdate_finalize(void) ""
 restore_host_x86_igvm(void) ""
+
+# os81118_inic.c
+os81118_inic_rx(uint8_t fph, unsigned len) "fph 0x%02x len %u"
+os81118_inic_icm(uint16_t fkt, uint8_t op, unsigned len) "fkt 0x%03x op 0x%x len %u"
+os81118_inic_reset(void) ""
+os81118_inic_msg(const char *dir, unsigned len, const char *hex) "%s len %u: %s"
