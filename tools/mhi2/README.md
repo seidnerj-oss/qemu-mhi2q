@@ -257,6 +257,10 @@ cc -O2 tools/mhi2/glforward/host/check_blending.c -o /tmp/mhi2-check-blending -l
 /tmp/mhi2-check-blending
 ```
 
+Window readbacks (frame dumps, CWM swap readback) read framebuffer 0 even
+while the guest left a layer FBO bound; `check_window_readback.c` checks it
+and builds like `check_native_frames.c`.
+
 
 Earlier speech bring-up evidence is in
 `/home/iscle/Downloads/mhi2-analysis/qemu/evidence-speech-startup/`.

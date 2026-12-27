@@ -72,6 +72,13 @@ def blend_mode(source):
     return modes[match.groups()]
 
 
+def blend_file(mode):
+    """.blend text: blend mode, then the entry's origin. Every entry here is the firmware's own
+    GLSL from a KZB source/binary pair, never a stand-in, so it is 'decoded'
+    and glhost draws it before its built-in table."""
+    return f'{mode} decoded\n'
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--app', type=Path, required=True)
@@ -97,7 +104,7 @@ def main():
                 name = f'{shader_hash(binary):016x}-{len(binary)}'
                 if name not in report:
                     (args.output/(name+'.glsl')).write_bytes(source+b'\n')
-                    (args.output/(name+'.blend')).write_text(str(mode))
+                    (args.output/(name+'.blend')).write_text(blend_file(mode))
                     report[name] = {'resource':path, 'blend':mode}
         except (ValueError, KeyError, struct.error) as exc:
             rejected.append({'resource':path, 'reason':str(exc)})

@@ -109,11 +109,14 @@ static void end_binary_blend(unsigned mode, const struct BlendState *saved)
     if (!saved->enabled) glDisable(GL_BLEND);
 }
 
-/* Local GLSL extracted from paired source/binary Kanzi firmware resources. */
-static char *load_firmware_shader(uint64_t hash, uint32_t size, unsigned *mode)
+/* Local GLSL extracted from paired source/binary Kanzi firmware resources.
+ * The .blend file holds the blend mode, then "decoded" when the GLSL is the
+ * firmware program's own logic rather than a stand-in, which sets *decoded. */
+static char *load_firmware_shader(uint64_t hash, uint32_t size, unsigned *mode, bool *decoded)
 {
     const char *directory = getenv("MHI2_SHADER_CACHE");
-    char path[4096];
+    char path[4096], origin[16] = "";
+    *decoded = false;
     if (!directory) return NULL;
     int n = snprintf(path, sizeof(path), "%s/%016llx-%u.blend",
                      directory, (unsigned long long)hash, size);
@@ -121,6 +124,7 @@ static char *load_firmware_shader(uint64_t hash, uint32_t size, unsigned *mode)
     FILE *file = fopen(path, "r");
     if (!file) return NULL;
     int valid = fscanf(file, "%u", mode) == 1 && *mode <= 5;
+    if (valid && fscanf(file, "%15s", origin) == 1) *decoded = !strcmp(origin, "decoded");
     fclose(file);
     if (!valid) return NULL;
     snprintf(path, sizeof(path), "%s/%016llx-%u.glsl",
@@ -138,6 +142,26 @@ static char *load_firmware_shader(uint64_t hash, uint32_t size, unsigned *mode)
     if (!valid) { free(source); return NULL; }
     source[length] = 0;
     return source;
+}
+
+/* Source and blend mode for a single-shader binary. A decoded cache entry
+ * (the firmware's own program) wins over the built-in table, which wins over
+ * a cache stand-in; with the table first, decoded programs for built-in
+ * hashes would never be drawn. *owned is the malloc'd source to free. */
+static const char *select_shader(uint64_t hash, uint32_t size, unsigned *mode, char **owned,
+                                 const char **origin)
+{
+    bool decoded;
+    *owned = load_firmware_shader(hash, size, mode, &decoded);
+    const struct ShaderTranslation *translation = decoded ? NULL : find_shader(hash, size);
+    if (translation) {
+        free(*owned); *owned = NULL;
+        *mode = translation->blend;
+        *origin = "translated shader";
+        return translation->source;
+    }
+    *origin = decoded ? "decoded firmware shader" : "firmware source shader";
+    return *owned;
 }
 
 static GLuint M(uint32_t id) { return id < MAXOBJ ? gmap[id] : 0; }
@@ -195,16 +219,35 @@ static unsigned char *display_rgba;
 static const char *frame_path(void)
 { const char *p=getenv("MHI2_GL_FRAME");return p&&*p?p:"/tmp/glhost_frame.ppm"; }
 
+/* Tightly packed RGBA from the bound framebuffer, whatever pack state the
+ * guest left. */
+static void read_rgba(GLint x, GLint y, GLsizei w, GLsizei h, void *pixels)
+{
+    GLint store[PIXEL_STORE_PARAMS];
+    pixel_store_tight(store);
+    glReadPixels(x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    pixel_store_restore(store);
+}
+
+/* Read the window surface (framebuffer 0). A guest can end a frame with an
+ * offscreen layer FBO still bound; the swap still presents the window, so
+ * readbacks must not read whatever FBO happens to be bound. */
+static void read_window(GLint x, GLint y, GLsizei w, GLsizei h, void *pixels)
+{
+    GLint fbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
+    if (fbo) glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    read_rgba(x, y, w, h, pixels);
+    if (fbo) glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+}
+
 static void dump_frame(const char *path)
 {
     if (!win) return;
     size_t n = (size_t)win_w * win_h;
     unsigned char *rgba = malloc(n * 4);
     if (!rgba) return;
-    GLint store[PIXEL_STORE_PARAMS];
-    pixel_store_tight(store);
-    glReadPixels(0, 0, win_w, win_h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-    pixel_store_restore(store);
+    read_window(0, 0, win_w, win_h, rgba);
     if (!strcmp(path,frame_path())) {
         display_rgba=realloc(display_rgba,n*4);
         if(display_rgba)memcpy(display_rgba,rgba,n*4);
@@ -728,9 +771,7 @@ static void serve(int cfd)
         case 120: case 131: {
             size_t size=(size_t)u32(p,8)*u32(p,12)*4;
             unsigned char *pixels=calloc(1,size);if(!pixels)return;
-            GLint store[PIXEL_STORE_PARAMS];pixel_store_tight(store);
-            glReadPixels(i32(p,0),i32(p,4),i32(p,8),i32(p,12),GL_RGBA,GL_UNSIGNED_BYTE,pixels);
-            pixel_store_restore(store);
+            read_window(i32(p,0),i32(p,4),i32(p,8),i32(p,12),pixels);
             size_t done=0;
             while(done<size){ssize_t n=write(STDOUT_FILENO,pixels+done,size-done);
                 if(n<0&&errno==EINTR)continue;
@@ -951,27 +992,20 @@ static void serve(int cfd)
             uint64_t hash = UINT64_C(14695981039346656037);
             for (unsigned i=0;i<size;i++) hash=(hash^binary[i])*UINT64_C(1099511628211);
             bool matched=false;
-            const struct ShaderTranslation *translation = count == 1 ? find_shader(hash, size) : NULL;
-            if (translation) {
-                GLuint shader=M(u32(p,12));
-                blend->shader[u32(p,12)]=translation->blend;
-                glShaderSource(shader,1,&translation->source,NULL);
-                glCompileShader(shader);check_shader("translated shader",shader,0);
-                matched=true;
-            }
-            if (!matched && count == 1) {
+            if (count == 1) {
                 unsigned mode;
-                char *source = load_firmware_shader(hash, size, &mode);
-                if (source) {
+                char *owned;
+                const char *origin;
+                const char *text = select_shader(hash, size, &mode, &owned, &origin);
+                if (text) {
                     GLuint shader = M(u32(p,12));
                     blend->shader[u32(p,12)] = mode;
-                    const char *text = source;
                     glShaderSource(shader, 1, &text, NULL);
                     glCompileShader(shader);
-                    check_shader("firmware source shader", shader, 0);
-                    free(source);
+                    check_shader(origin, shader, 0);
                     matched = true;
                 }
+                free(owned);
             }
             /* Qualcomm (Kanzi and EAL): one Z400 blob for a vertex and a
              * fragment shader, which carries both sources like a
