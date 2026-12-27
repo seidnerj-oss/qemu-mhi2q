@@ -251,6 +251,30 @@ static void mhi2q_init(MachineState *machine)
                                &error_fatal);
     }
 
+    /*
+     * SD card slots: -drive if=sd,index=1 is a card in the slot on SDC2
+     * (devb-sdmmc "sdio idx=1"), index=2 one on SDC3 (idx=2). A slot with
+     * no drive stays empty.
+     */
+    {
+        QcomSdccState *slots[] = { &ms->soc->sdc2, &ms->soc->sdc3 };
+
+        for (int i = 0; i < ARRAY_SIZE(slots); i++) {
+            DriveInfo *di = drive_get_by_index(IF_SD, i + 1);
+            DeviceState *card;
+
+            if (!di) {
+                continue;
+            }
+            card = qdev_new(TYPE_SD_CARD);
+            qdev_prop_set_drive(card, "drive", blk_by_legacy_dinfo(di));
+            qdev_realize_and_unref(card,
+                                   qdev_get_child_bus(DEVICE(slots[i]),
+                                                      "sd-bus"),
+                                   &error_fatal);
+        }
+    }
+
     /* Optional host GLES bridge, enabled by -chardev ...,id=glbridge. */
     glbridge_create_if_requested();
 
@@ -306,6 +330,11 @@ static void mhi2q_machine_init(MachineClass *mc)
     mc->default_ram_id = "mhi2q.ram";
     mc->block_default_type = IF_SD;
     mc->units_per_default_bus = 1;
+    /*
+     * No CD-ROM: QEMU would add an empty one at index 2 of the default
+     * interface, which is the SD card slot on SDC3.
+     */
+    mc->no_cdrom = 1;
 }
 
 static void mhi2q_class_init(ObjectClass *oc, const void *data)

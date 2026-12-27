@@ -24,7 +24,7 @@ class EmuNoSdccSlotsTest(unittest.TestCase):
     def test_patch_system(self):
         part = self.partition()
         size = len(part)
-        offsets = emu_no_sdcc_slots.patch_system(part)
+        offsets = emu_no_sdcc_slots.patch_system(part, ('sd', 'wlan'))
         self.assertEqual(len(part), size)
         self.assertEqual(len(offsets), 6)
         text = bytes(part[64:64 + len(STARTUP)])
@@ -42,10 +42,11 @@ class EmuNoSdccSlotsTest(unittest.TestCase):
             disk.write(b'\xff' * 512 + self.partition() + b'\xff' * 512)
             disk.flush()
             size = len(self.partition())
-            offsets = emu_no_sdcc_slots.patch_disk(disk.name, 512, size)
+            offsets = emu_no_sdcc_slots.patch_disk(disk.name, 512, size,
+                                                   ('sd', 'wlan'))
             data = Path(disk.name).read_bytes()
             expect = self.partition()
-            emu_no_sdcc_slots.patch_system(expect)
+            emu_no_sdcc_slots.patch_system(expect, ('sd', 'wlan'))
             self.assertEqual(data[512:512 + size], bytes(expect))
             self.assertEqual(data[:512], b'\xff' * 512)
             self.assertEqual(data[512 + size:], b'\xff' * 512)
@@ -53,9 +54,24 @@ class EmuNoSdccSlotsTest(unittest.TestCase):
 
     def test_refuses_unexpected_count(self):
         with self.assertRaises(SystemExit):
-            emu_no_sdcc_slots.patch_system(bytearray(b'nothing here'))
+            emu_no_sdcc_slots.patch_system(bytearray(b'nothing here'),
+                                           ('sd', 'wlan'))
         with self.assertRaises(SystemExit):
-            emu_no_sdcc_slots.patch_system(self.partition() * 2)
+            emu_no_sdcc_slots.patch_system(self.partition() * 2,
+                                           ('sd', 'wlan'))
+
+    def test_wlan_group_only(self):
+        part = self.partition()
+        offsets = emu_no_sdcc_slots.patch_system(part, ('wlan',))
+        text = bytes(part)
+        self.assertEqual(len(offsets), 2)
+        self.assertNotIn(b'io-sdiorm', text)
+        self.assertEqual(text.count(b'devb-sdmmc-rim-msmsdcc blk'), 4)
+
+    def test_refuses_bad_groups(self):
+        for groups in ((), ('sd', 'usb'), ('SD',)):
+            with self.assertRaises(SystemExit):
+                emu_no_sdcc_slots.patch_system(self.partition(), groups)
 
 
 if __name__ == '__main__':

@@ -4,23 +4,24 @@
 
 startup.sh starts devb-sdmmc-rim-msmsdcc for the two SD card slots
 ("sdio idx=1" and "sdio idx=2", four lines for two board revisions) and
-io-sdiorm-mib2-qc for the WLAN SDIO slot (SDCC4, 0x121C0000). The emulator
-models SDCC1 (the eMMC) and SDCC4 with no card, but not the SD slots, so
-their drivers die with SIGSEGV (mapaddr 0, inside a shared library) and
-leave core files on /mnt/ota. The WLAN driver's probe times out; on
-arm64 hosts it may still die with SIGFPE when restarted.
+io-sdiorm-mib2-qc for the WLAN SDIO slot (SDCC4, 0x121C0000). The SD slot
+drivers crash when their card-detect setup on the PMIC fails, which the
+emulator does not model, and leave core files on /mnt/ota. SDCC4 is an empty
+slot in the emulator, so the WLAN driver retries commands that time out for
+the rest of the boot.
 
 This module replaces each driver name with ':' padded to the same length,
-so the line runs the shell no-op with the same arguments. The eMMC driver
-(idx=0, started from start_qcore.sh in IFS2) is not touched. Without these
-drivers there is no SD card and no WLAN, as before; the boot just does not
-crash or spin on them.
+so the line runs the shell no-op with the same arguments. The edits come in
+two groups: 'sd' (the two SD slot drivers) and 'wlan' (the WLAN driver).
+--emu-no-sdcc-slots applies both; --emu-sd-slots applies only 'wlan' and
+starts the SD drivers with emu_sd_slots instead. The eMMC driver (idx=0,
+started from start_qcore.sh in IFS2) is not touched.
 """
 
-EDITS = [
-    (b'devb-sdmmc-rim-msmsdcc blk', 4),
-    (b'io-sdiorm-mib2-qc -hioport', 2),
-]
+GROUPS = {
+    'sd': [(b'devb-sdmmc-rim-msmsdcc blk', 4)],
+    'wlan': [(b'io-sdiorm-mib2-qc -hioport', 2)],
+}
 
 
 def noop(text):
@@ -29,29 +30,33 @@ def noop(text):
     return b':'.ljust(len(name)) + b' ' + rest
 
 
-def patch_system(partition):
-    """Apply the edits in place; return their offsets in the partition."""
+def patch_system(partition, groups):
+    """Apply the edits of groups in place; return their partition offsets."""
+    if not groups or any(g not in GROUPS for g in groups):
+        raise SystemExit(f'groups must be a non-empty subset of '
+                         f'{sorted(GROUPS)}, got {groups!r}')
     data = bytes(partition)
     offsets = []
-    for old, count in EDITS:
-        if data.count(old) != count:
-            raise SystemExit(f'expected {count} of {old!r} in the system '
-                             f'partition, found {data.count(old)}')
-        at = data.find(old)
-        while at >= 0:
-            offsets.append(at)
-            at = data.find(old, at + 1)
-        data = data.replace(old, noop(old))
+    for group in groups:
+        for old, count in GROUPS[group]:
+            if data.count(old) != count:
+                raise SystemExit(f'expected {count} of {old!r} in the system '
+                                 f'partition, found {data.count(old)}')
+            at = data.find(old)
+            while at >= 0:
+                offsets.append(at)
+                at = data.find(old, at + 1)
+            data = data.replace(old, noop(old))
     partition[:] = data
     return sorted(offsets)
 
 
-def patch_disk(disk_path, system_offset, system_size):
-    """Apply the edits to the system partition; return disk offsets."""
+def patch_disk(disk_path, system_offset, system_size, groups):
+    """Apply the edits of groups to the system partition; return offsets."""
     with open(disk_path, 'r+b') as disk:
         disk.seek(system_offset)
         system = bytearray(disk.read(system_size))
-        offsets = patch_system(system)
+        offsets = patch_system(system, groups)
         disk.seek(system_offset)
         disk.write(system)
     return [system_offset + at for at in offsets]

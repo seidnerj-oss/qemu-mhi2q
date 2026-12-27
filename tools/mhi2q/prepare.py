@@ -47,6 +47,7 @@ import emu_keypanel  # noqa: E402
 import emu_no_ioc  # noqa: E402
 import emu_no_rcc  # noqa: E402
 import emu_no_sdcc_slots  # noqa: E402
+import emu_sd_slots  # noqa: E402
 import emu_sdio  # noqa: E402
 
 SECTOR = 512
@@ -298,6 +299,13 @@ def main():
                          'SDIO), which the emulator does not model; they '
                          'crash or retry timed-out commands. The eMMC '
                          'driver is untouched. Never use for a device.')
+    ap.add_argument('--emu-sd-slots', action='store_true',
+                    help='emulator-only: start the two SD card slot drivers '
+                         'without their PMIC card-detect and write-protect '
+                         'pins, so a card in slot SD2 (-drive if=sd,index=2) '
+                         'mounts. Slot SD1 does not work yet. The WLAN SDIO '
+                         'driver stays off as with --emu-no-sdcc-slots. '
+                         'Never use for a device.')
     ap.add_argument('--emu-keypanel', type=Path, metavar='LIBRARY',
                     help='emulator-only: install a DSIKeyPanel provider in '
                          'place of the RCC board\'s, so keypanel_input.py '
@@ -313,6 +321,9 @@ def main():
                          'this order. Never use for a device.')
     args = ap.parse_args()
     edits = [load_edit(spec) for spec in args.emu_edit]
+    if args.emu_sd_slots and args.emu_no_sdcc_slots:
+        raise SystemExit('--emu-sd-slots and --emu-no-sdcc-slots both set '
+                         'the SD slot drivers; pick one')
     if args.emu_keypanel and not args.emu_no_rcc:
         raise SystemExit('--emu-keypanel needs --emu-no-rcc')
     if args.emmc_mib <= 0 or args.emmc_mib & (args.emmc_mib - 1):
@@ -382,9 +393,20 @@ def main():
         system = next((first, last) for _, n, first, last, _ in table
                       if n == 'system')
         no_sdcc = emu_no_sdcc_slots.patch_disk(
-            disk, system[0] * SECTOR, (system[1] - system[0] + 1) * SECTOR)
+            disk, system[0] * SECTOR, (system[1] - system[0] + 1) * SECTOR,
+            ('sd', 'wlan'))
         print('--emu-no-sdcc-slots: patched disk offsets ' +
               ', '.join(f'0x{o:x}' for o in no_sdcc))
+
+    sd_slots = None
+    if args.emu_sd_slots:
+        system = next((first, last) for _, n, first, last, _ in table
+                      if n == 'system')
+        start, size = system[0] * SECTOR, (system[1] - system[0] + 1) * SECTOR
+        sd_slots = (emu_sd_slots.patch_disk(disk, start, size) +
+                    emu_no_sdcc_slots.patch_disk(disk, start, size, ('wlan',)))
+        print('--emu-sd-slots: patched disk offsets ' +
+              ', '.join(f'0x{o:x}' for o in sd_slots))
 
     keypanel = None
     if args.emu_keypanel:
@@ -416,6 +438,7 @@ def main():
         'emu_car_coding': (emu_car_coding.CODING.hex() if car_coding is not None
                            else None),
         'emu_no_sdcc_slots_bypass': no_sdcc is not None,
+        'emu_sd_slots': sd_slots is not None,
         'emu_keypanel': (str(args.emu_keypanel) if keypanel is not None
                          else None),
         'emu_edits': edited,

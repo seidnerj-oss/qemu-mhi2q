@@ -271,7 +271,7 @@ static void qcom_sdcc_dml_reset(QcomSdccState *s)
     s->consumer_active = false;
 }
 
-static uint64_t qcom_sdcc_read(void *opaque, hwaddr addr, unsigned size)
+static uint64_t qcom_sdcc_do_read(void *opaque, hwaddr addr, unsigned size)
 {
     QcomSdccState *s = opaque;
     uint32_t value;
@@ -321,6 +321,16 @@ static uint64_t qcom_sdcc_read(void *opaque, hwaddr addr, unsigned size)
     return 0;
 }
 
+/* Trace every register read with the controller name (sdc1, sdc2, ...). */
+static uint64_t qcom_sdcc_read(void *opaque, hwaddr addr, unsigned size)
+{
+    uint64_t value = qcom_sdcc_do_read(opaque, addr, size);
+
+    trace_qcom_sdcc_reg_read(object_get_canonical_path_component(
+                                 OBJECT(opaque)), addr, value);
+    return value;
+}
+
 static void qcom_sdcc_dml_write(QcomSdccState *s, unsigned reg,
                                 uint32_t value)
 {
@@ -347,6 +357,8 @@ static void qcom_sdcc_write(void *opaque, hwaddr addr, uint64_t value,
 {
     QcomSdccState *s = opaque;
 
+    trace_qcom_sdcc_reg_write(object_get_canonical_path_component(OBJECT(s)),
+                              addr, value);
     if (addr >= DML_BASE && addr < DML_BASE + 4 * QCOM_SDCC_DML_REGS) {
         qcom_sdcc_dml_write(s, (addr - DML_BASE) / 4, value);
         return;
@@ -374,7 +386,9 @@ static void qcom_sdcc_write(void *opaque, hwaddr addr, uint64_t value,
         s->cmd = value;
         if (s->cmd & CMD_ENABLE) {
             qcom_sdcc_do_command(s);
-            trace_qcom_sdcc_command(s->cmd, s->cmdarg, s->status);
+            trace_qcom_sdcc_command(object_get_canonical_path_component(
+                                        OBJECT(s)), s->cmd, s->cmdarg,
+                                    s->status);
             s->cmd &= ~CMD_ENABLE;
         }
         qcom_sdcc_data_run(s);

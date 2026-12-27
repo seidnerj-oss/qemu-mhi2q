@@ -77,7 +77,9 @@ aspeed_sdhci_read(uint64_t addr, uint32_t size, uint64_t data) "@0x%" PRIx64 " s
 aspeed_sdhci_write(uint64_t addr, uint32_t size, uint64_t data) "@0x%" PRIx64 " size %u: 0x%" PRIx64
 
 # qcom_sdcc.c
-qcom_sdcc_command(uint32_t cmd, uint32_t arg, uint32_t status) "cmd 0x%x arg 0x%x status 0x%x"
+qcom_sdcc_reg_read(const char *dev, uint64_t addr, uint32_t value) "%s 0x%03" PRIx64 " -> 0x%08x"
+qcom_sdcc_reg_write(const char *dev, uint64_t addr, uint32_t value) "%s 0x%03" PRIx64 " <- 0x%08x"
+qcom_sdcc_command(const char *dev, uint32_t cmd, uint32_t arg, uint32_t status) "%s cmd 0x%x arg 0x%x status 0x%x"
 qcom_sdcc_data_start(uint32_t len, uint32_t ctrl) "len 0x%x ctrl 0x%x"
 qcom_sdcc_data_end(uint32_t status) "status 0x%x"
 qcom_sdcc_dml_write(unsigned reg, uint32_t value) "reg %u value 0x%x"

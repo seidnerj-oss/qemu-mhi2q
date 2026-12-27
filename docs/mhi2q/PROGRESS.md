@@ -151,6 +151,15 @@ driver's commands time out as on a unit without the chip. The option
 replaces those six driver names with `:` of the same length. The eMMC
 driver (idx=0, from start_qcore.sh) is untouched.
 
+`--emu-sd-slots` starts the SD slot drivers instead, without the PMIC
+card-detect pins that made them crash. SDCC2 (0x12140000) and SDCC3
+(0x12180000) are modeled, and `-drive if=sd,index=1` or `index=2` puts a
+card in them. On boots with a FAT32 card in slot SD2 (SDCC3), the firmware
+mounted it and read its files. Slot SD1 (SDCC2) does not work: its driver
+waits for the PMIC to report a card. `make_sd_card.sh` makes a card image
+on macOS, and `check_sd_slots.py` boots with one and reports what the guest
+read from it.
+
 The empty QNX6 partitions (ota, ols, navdb, media) once had a block bitmap
 sized for their empty content rather than the partition: on /mnt/ota it
 covered 2080 of 131068 blocks, so `df` showed 2% used while every mkdir

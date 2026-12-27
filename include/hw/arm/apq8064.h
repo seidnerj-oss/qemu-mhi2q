@@ -48,6 +48,19 @@
 #define APQ8064_SDC1_BAM_PIPES  6
 #define APQ8064_SDC1_IRQ        104
 #define APQ8064_SDC1_BAM_IRQ    98
+/*
+ * SDC2 and SDC3 carry the two SD card slots (devb-sdmmc "sdio idx=1/2").
+ * Addresses and SDCC interrupts are the ones their driver uses; the BAM
+ * interrupts are UNVERIFIED (the driver polls).
+ */
+#define APQ8064_SDC2            0x12140000
+#define APQ8064_SDC2_BAM        0x12142000
+#define APQ8064_SDC2_IRQ        103
+#define APQ8064_SDC2_BAM_IRQ    97
+#define APQ8064_SDC3            0x12180000
+#define APQ8064_SDC3_BAM        0x12182000
+#define APQ8064_SDC3_IRQ        102
+#define APQ8064_SDC3_BAM_IRQ    96
 /* SDC4 is the WLAN/BT SDIO slot; io-sdiorm-mib2-qc takes irq=0x85. */
 #define APQ8064_SDC4            0x121c0000
 #define APQ8064_SDC4_BAM        0x121c2000
@@ -72,6 +85,11 @@ struct APQ8064State {
     /* SDC1 carries the eMMC; boards attach the card to its "sd-bus". */
     QcomSdccState sdc1;
     QcomBamState sdc1_bam;
+    /* SDC2 (SD1 slot) and SDC3 (SD2 slot); boards attach SD cards. */
+    QcomSdccState sdc2;
+    QcomBamState sdc2_bam;
+    QcomSdccState sdc3;
+    QcomBamState sdc3_bam;
     /* SDC4 has no card: the emulator has no WLAN/BT chip. */
     QcomSdccState sdc4;
     QcomBamState sdc4_bam;

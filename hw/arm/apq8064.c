@@ -204,6 +204,10 @@ static void apq8064_init(Object *obj)
     }
     object_initialize_child(obj, "sdc1", &s->sdc1, TYPE_QCOM_SDCC);
     object_initialize_child(obj, "sdc1-bam", &s->sdc1_bam, TYPE_QCOM_BAM);
+    object_initialize_child(obj, "sdc2", &s->sdc2, TYPE_QCOM_SDCC);
+    object_initialize_child(obj, "sdc2-bam", &s->sdc2_bam, TYPE_QCOM_BAM);
+    object_initialize_child(obj, "sdc3", &s->sdc3, TYPE_QCOM_SDCC);
+    object_initialize_child(obj, "sdc3-bam", &s->sdc3_bam, TYPE_QCOM_BAM);
     object_initialize_child(obj, "sdc4", &s->sdc4, TYPE_QCOM_SDCC);
     object_initialize_child(obj, "sdc4-bam", &s->sdc4_bam, TYPE_QCOM_BAM);
 }
@@ -487,6 +491,19 @@ static void apq8064_realize(DeviceState *dev, Error **errp)
     if (!apq8064_realize_sdcc(&s->sdc1, &s->sdc1_bam, APQ8064_SDC1,
                               APQ8064_SDC1_BAM, APQ8064_SDC1_IRQ,
                               APQ8064_SDC1_BAM_IRQ, gic, errp)) {
+        return;
+    }
+    /*
+     * SDCC2 and SDCC3: the two SD card slots. Without a card on their bus
+     * every command times out, as an empty slot does. The BAM pipe count
+     * is UNVERIFIED, as for SDCC1.
+     */
+    if (!apq8064_realize_sdcc(&s->sdc2, &s->sdc2_bam, APQ8064_SDC2,
+                              APQ8064_SDC2_BAM, APQ8064_SDC2_IRQ,
+                              APQ8064_SDC2_BAM_IRQ, gic, errp) ||
+        !apq8064_realize_sdcc(&s->sdc3, &s->sdc3_bam, APQ8064_SDC3,
+                              APQ8064_SDC3_BAM, APQ8064_SDC3_IRQ,
+                              APQ8064_SDC3_BAM_IRQ, gic, errp)) {
         return;
     }
     /*

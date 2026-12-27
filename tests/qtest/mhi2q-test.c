@@ -53,6 +53,10 @@
 #define EBI1_CH1        0x00d40000
 
 #define SDC1            0x12400000
+#define SDC2            0x12140000
+#define SDC3            0x12180000
+#define SDC2_BAM        0x12142000
+#define SDC3_BAM        0x12182000
 #define SDC4            0x121c0000
 #define SDC4_BAM        0x121c2000
 #define SDC4_GIC_IRQ    (32 + 101)
@@ -730,18 +734,25 @@ static void test_sdcc4_no_card(void)
     fixture_teardown(&f);
 }
 
-static uint32_t emmc_cmd(QTestState *qts, uint32_t cmd, uint32_t arg)
+/* Send a command on the SDCC at base; fail the test unless it completes. */
+static uint32_t sdcc_cmd(QTestState *qts, uint32_t base, uint32_t cmd,
+                         uint32_t arg)
 {
     uint32_t done = (cmd & CMD_RESPONSE) ? ST_CMDRESPEND : ST_CMDSENT;
 
-    qtest_writel(qts, SDC1 + SDCC_CLEAR, 0xffffffff);
-    qtest_writel(qts, SDC1 + SDCC_ARGUMENT, arg);
-    qtest_writel(qts, SDC1 + SDCC_COMMAND, cmd | CMD_ENABLE);
-    if (!(qtest_readl(qts, SDC1 + SDCC_STATUS) & done)) {
-        g_error("CMD%u: status 0x%08x", cmd & 0x3f,
-                qtest_readl(qts, SDC1 + SDCC_STATUS));
+    qtest_writel(qts, base + SDCC_CLEAR, 0xffffffff);
+    qtest_writel(qts, base + SDCC_ARGUMENT, arg);
+    qtest_writel(qts, base + SDCC_COMMAND, cmd | CMD_ENABLE);
+    if (!(qtest_readl(qts, base + SDCC_STATUS) & done)) {
+        g_error("0x%08x CMD%u: status 0x%08x", base, cmd & 0x3f,
+                qtest_readl(qts, base + SDCC_STATUS));
     }
-    return qtest_readl(qts, SDC1 + SDCC_RESPONSE0);
+    return qtest_readl(qts, base + SDCC_RESPONSE0);
+}
+
+static uint32_t emmc_cmd(QTestState *qts, uint32_t cmd, uint32_t arg)
+{
+    return sdcc_cmd(qts, SDC1, cmd, arg);
 }
 
 /* Bring the eMMC to the transfer state (byte addressing: under 2 GiB). */
@@ -757,6 +768,54 @@ static void emmc_init(QTestState *qts)
     emmc_cmd(qts, 2 | CMD_RESPONSE | CMD_LONGRESP, 0);
     emmc_cmd(qts, 3 | CMD_RESPONSE, EMMC_RCA << 16);
     emmc_cmd(qts, 7 | CMD_RESPONSE, EMMC_RCA << 16);
+}
+
+/*
+ * Bring an SD card on the SDCC at base to the transfer state with a 4-bit
+ * bus, the way devb-sdmmc does: CMD0, CMD8, ACMD41 until ready, CMD2,
+ * CMD3, CMD7, ACMD6. Returns the OCR and the RCA the card published.
+ */
+static uint32_t sd_init(QTestState *qts, uint32_t base, uint32_t *rca)
+{
+    uint32_t ocr;
+
+    sdcc_cmd(qts, base, 0, 0);
+    /* CMD8 echoes the voltage and check pattern (SD 2.0 and later). */
+    g_assert_cmphex(sdcc_cmd(qts, base, 8 | CMD_RESPONSE, 0x1aa) & 0xfff,
+                    ==, 0x1aa);
+    for (int i = 0;; i++) {
+        g_assert_cmpint(i, <, 10);
+        sdcc_cmd(qts, base, 55 | CMD_RESPONSE, 0);
+        ocr = sdcc_cmd(qts, base, 41 | CMD_RESPONSE, 0x40ff8000);
+        if (ocr & (1u << 31)) {
+            break;
+        }
+        qtest_clock_step(qts, 1000000000);
+    }
+    sdcc_cmd(qts, base, 2 | CMD_RESPONSE | CMD_LONGRESP, 0);
+    *rca = sdcc_cmd(qts, base, 3 | CMD_RESPONSE, 0) & 0xffff0000;
+    g_assert_cmphex(*rca, !=, 0);
+    sdcc_cmd(qts, base, 7 | CMD_RESPONSE, *rca);
+    sdcc_cmd(qts, base, 55 | CMD_RESPONSE, *rca);
+    sdcc_cmd(qts, base, 6 | CMD_RESPONSE, 2);
+    return ocr;
+}
+
+/* Fill a temporary 1 MiB SD image whose byte i is (i * seed) >> 3. */
+static char *sd_image(unsigned seed)
+{
+    g_autofree uint8_t *data = g_malloc(1 * MiB);
+    char *path;
+    int fd;
+
+    for (int i = 0; i < 1 * MiB; i++) {
+        data[i] = (i * seed) >> 3;
+    }
+    fd = g_file_open_tmp("mhi2q-sd-XXXXXX", &path, NULL);
+    g_assert(fd >= 0);
+    g_assert(write(fd, data, 1 * MiB) == 1 * MiB);
+    close(fd);
+    return path;
 }
 
 static void put_desc(QTestState *qts, int i, uint32_t addr, uint16_t size,
@@ -1205,6 +1264,154 @@ static void test_smem_bct(void)
     unlink(path);
 }
 
+/* SDC2 and SDC3 (the SD card slots) and their BAMs answer. */
+static void test_sd_slot_regs(void)
+{
+    static const uint32_t sdcc[] = { SDC2, SDC3 };
+    static const uint32_t bam[] = { SDC2_BAM, SDC3_BAM };
+    Fixture f;
+
+    fixture_setup(&f);
+    for (int i = 0; i < 2; i++) {
+        qtest_writel(f.qts, sdcc[i] + SDCC_ARGUMENT, 0x12345678 + i);
+        g_assert_cmphex(qtest_readl(f.qts, sdcc[i] + SDCC_ARGUMENT), ==,
+                        0x12345678 + i);
+        g_assert_cmpuint(qtest_readl(f.qts, bam[i] + BAM_NUM_PIPES), ==, 6);
+    }
+    /* The slots do not alias SDC1. */
+    g_assert_cmphex(qtest_readl(f.qts, SDC1 + SDCC_ARGUMENT), ==, 0);
+    fixture_teardown(&f);
+}
+
+/* An empty slot times out commands, as a slot with no card does. */
+static void test_sd_slot_empty(void)
+{
+    Fixture f;
+
+    fixture_setup(&f);
+    qtest_writel(f.qts, SDC2 + SDCC_CLEAR, 0xffffffff);
+    qtest_writel(f.qts, SDC2 + SDCC_ARGUMENT, 0x1aa);
+    qtest_writel(f.qts, SDC2 + SDCC_COMMAND, 8 | CMD_RESPONSE | CMD_ENABLE);
+    g_assert_cmphex(qtest_readl(f.qts, SDC2 + SDCC_STATUS) &
+                    (ST_CMDTIMEOUT | ST_CMDRESPEND), ==, ST_CMDTIMEOUT);
+    fixture_teardown(&f);
+}
+
+/*
+ * -drive if=sd,index=1 is an SD card on SDC2: it runs the SD init sequence
+ * and answers the data commands the driver sends before mounting (ACMD51
+ * SCR, CMD6 switch query) through the FIFO.
+ */
+static void test_sd_slot_init(void)
+{
+    g_autofree char *drive = sd_image(7);
+    g_autofree char *args = g_strdup_printf(
+        "-drive if=sd,index=1,format=raw,file=%s", drive);
+    uint32_t rca, ocr, scr;
+    Fixture f;
+
+    f.disk = NULL;
+    fixture_setup_args(&f, args);
+    ocr = sd_init(f.qts, SDC2, &rca);
+    /* A 1 MiB card is standard capacity: no CCS. */
+    g_assert_cmphex(ocr & (1u << 30), ==, 0);
+
+    sdcc_cmd(f.qts, SDC2, 55 | CMD_RESPONSE, rca);
+    qtest_writel(f.qts, SDC2 + SDCC_DATALENGTH, 8);
+    qtest_writel(f.qts, SDC2 + SDCC_DATACTRL, (8 << 4) | 0x3);
+    sdcc_cmd(f.qts, SDC2, 51 | CMD_RESPONSE | CMD_DAT, 0);
+    scr = qtest_readl(f.qts, SDC2 + SDCC_FIFO);
+    qtest_readl(f.qts, SDC2 + SDCC_FIFO);
+    g_assert_true(qtest_readl(f.qts, SDC2 + SDCC_STATUS) & ST_DATAEND);
+    /* SCR byte 1 bit 2: 4-bit bus supported (bytes are big-endian). */
+    g_assert_cmphex(scr & 0x0400, ==, 0x0400);
+
+    qtest_writel(f.qts, SDC2 + SDCC_DATALENGTH, 64);
+    qtest_writel(f.qts, SDC2 + SDCC_DATACTRL, (64 << 4) | 0x3);
+    sdcc_cmd(f.qts, SDC2, 6 | CMD_RESPONSE | CMD_DAT, 0x00fffff1);
+    for (int i = 0; i < 64; i += 4) {
+        qtest_readl(f.qts, SDC2 + SDCC_FIFO);
+    }
+    g_assert_true(qtest_readl(f.qts, SDC2 + SDCC_STATUS) & ST_DATAEND);
+
+    /* Nothing reached the eMMC controller or the other slot. */
+    g_assert_cmphex(qtest_readl(f.qts, SDC1 + SDCC_ARGUMENT), ==, 0);
+    g_assert_cmphex(qtest_readl(f.qts, SDC3 + SDCC_ARGUMENT), ==, 0);
+    unlink(drive);
+    fixture_teardown(&f);
+}
+
+/* One block from the slot at base through its DML and BAM pipe 0. */
+static void sd_dma_read_block(QTestState *qts, uint32_t base, uint32_t bam,
+                              uint32_t card_addr, uint32_t buf)
+{
+    put_desc(qts, 0, buf, 512, DESC_FLAG_EOT);
+    qtest_writel(qts, base + SDCC_DML_PIPE_ID, 1 << 16);
+    qtest_writel(qts, base + SDCC_DML_CONFIG, 0x11);
+    qtest_writel(qts, bam + BAM_CTRL, 2);
+    qtest_writel(qts, bam + BAM_P_RST(0), 1);
+    qtest_writel(qts, bam + BAM_P_FIFO_SIZES(0), 0x100);
+    qtest_writel(qts, bam + BAM_P_DESC_FIFO_ADDR(0), TEST_DESC);
+    qtest_writel(qts, bam + BAM_P_CTRL(0), 0x2a);
+    qtest_writel(qts, base + SDCC_DML_PRODUCER_START, 0);
+    qtest_writel(qts, bam + BAM_P_EVNT_REG(0), 8);
+    qtest_writel(qts, base + SDCC_DATALENGTH, 512);
+    qtest_writel(qts, base + SDCC_DATACTRL, (512 << 4) | 0xb);
+    sdcc_cmd(qts, base, 17 | CMD_RESPONSE | CMD_DAT, card_addr);
+    g_assert_true(qtest_readl(qts, base + SDCC_STATUS) & ST_DATAEND);
+    g_assert_true(qtest_readl(qts, bam + BAM_P_IRQ_STTS(0)) &
+                  P_IRQ_TRNSFR_END);
+}
+
+static void check_seed(QTestState *qts, uint32_t addr, uint32_t offset,
+                       unsigned seed)
+{
+    uint8_t buf[512];
+
+    qtest_memread(qts, addr, buf, sizeof(buf));
+    for (int i = 0; i < sizeof(buf); i++) {
+        g_assert_cmpuint(buf[i], ==, (uint8_t)(((offset + i) * seed) >> 3));
+    }
+}
+
+/*
+ * Cards in both slots and the eMMC at once: each controller reads its own
+ * medium by DMA, so the drives do not cross.
+ */
+static void test_sd_slot_dma_both(void)
+{
+    g_autofree char *sd1 = sd_image(5);
+    g_autofree char *sd2 = sd_image(11);
+    uint32_t rca;
+    Fixture f;
+
+    fixture_setup_emmc(&f);
+    qtest_quit(f.qts);
+    f.qts = qtest_initf("-machine mhi2q -bios %s "
+                        "-chardev file,id=console,path=%s "
+                        "-serial chardev:console "
+                        "-drive if=sd,format=raw,file=%s "
+                        "-drive if=sd,index=1,format=raw,file=%s "
+                        "-drive if=sd,index=2,format=raw,file=%s",
+                        f.image, f.console, f.disk, sd1, sd2);
+
+    sd_init(f.qts, SDC2, &rca);
+    sd_init(f.qts, SDC3, &rca);
+    emmc_init(f.qts);
+
+    /* Standard-capacity cards take byte addresses. */
+    sd_dma_read_block(f.qts, SDC2, SDC2_BAM, 0x400, TEST_BUF);
+    check_seed(f.qts, TEST_BUF, 0x400, 5);
+    sd_dma_read_block(f.qts, SDC3, SDC3_BAM, 0x400, TEST_BUF + 0x1000);
+    check_seed(f.qts, TEST_BUF + 0x1000, 0x400, 11);
+    sd_dma_read_block(f.qts, SDC1, SDC1_BAM, 0x400, TEST_BUF + 0x2000);
+    check_seed(f.qts, TEST_BUF + 0x2000, 0x400, 7);
+
+    unlink(sd1);
+    unlink(sd2);
+    fixture_teardown(&f);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -1240,6 +1447,10 @@ int main(int argc, char **argv)
     qtest_add_func("/mhi2q/sdcc/write-auto-prog-done",
                    test_sdcc_write_auto_prog_done);
     qtest_add_func("/mhi2q/sdcc/datalength", test_sdcc_datalength);
+    qtest_add_func("/mhi2q/sd-slot/regs", test_sd_slot_regs);
+    qtest_add_func("/mhi2q/sd-slot/empty", test_sd_slot_empty);
+    qtest_add_func("/mhi2q/sd-slot/init", test_sd_slot_init);
+    qtest_add_func("/mhi2q/sd-slot/dma-both", test_sd_slot_dma_both);
     qtest_add_func("/mhi2q/sdcc4/no-card", test_sdcc4_no_card);
     qtest_add_func("/mhi2q/sdcc/emmc-ocr-progdone",
                    test_sdcc_emmc_ocr_progdone);
