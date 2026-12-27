@@ -52,6 +52,14 @@ For qcsku, copy `proc/boot/mmx2_oem_bct_128gb.bin` out of the IFS2
 (coreservices2 chunk) to `<out dir>/bct.bin`; `run.sh` then passes it as
 `-M mhi2q,bct=...` and the machine publishes it in SMEM.
 
+Single-threaded TCG (`-accel tcg,thread=single`, for example for
+repeatable debugging) needs `-icount shift=auto`. Without it QNX hangs
+right after `coproc_attach(11)`: each round-robin kick preempts the
+running vCPU, and CPU0 spends every slice in its tick handler sending
+IPIs, so it never reaches the SMP start-up barrier. The machine warns
+when it sees this combination. The default multi-threaded TCG is not
+affected.
+
 Useful while debugging: `-trace 'qcom_*' -trace sdcard_normal_command`
 shows every eMMC command, DML/BAM register write and BAM transfer;
 `-d unimp,guest_errors` shows accesses to unmodeled blocks.

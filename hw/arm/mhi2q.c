@@ -28,6 +28,8 @@
 #include "hw/sd/sd.h"
 #include "system/blockdev.h"
 #include "system/block-backend.h"
+#include "system/tcg.h"
+#include "exec/icount.h"
 #include "hw/core/qdev-properties-system.h"
 
 /* Where the boot loader places the QNX image (MBN destination address). */
@@ -198,6 +200,20 @@ static void mhi2q_init(MachineState *machine)
     if (!machine->firmware && !qtest_enabled()) {
         error_report("mhi2q requires -bios <QNX image without MBN header>");
         exit(1);
+    }
+
+    /*
+     * TEMPORARY: single-threaded (round-robin) TCG livelocks QNX before
+     * the secondary CPUs check in. Every qemu_cpu_kick() exits the running
+     * vCPU (rr_kick_vcpu_thread()), and QNX answers each CPU0 tick with an
+     * IPI to the other CPUs, so CPU0 never gets past its tick handler.
+     * -icount ties the tick to executed instructions and avoids it.
+     * Remove once round-robin TCG no longer preempts the running vCPU on
+     * every kick (accel/tcg/tcg-accel-ops-rr.c).
+     */
+    if (tcg_enabled() && !qemu_tcg_mttcg_enabled() && !icount_enabled()) {
+        warn_report("mhi2q: -accel tcg,thread=single without -icount hangs "
+                    "QNX at SMP start-up; add -icount shift=auto");
     }
 
     ms->soc = APQ8064(object_new(TYPE_APQ8064));
