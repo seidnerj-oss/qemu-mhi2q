@@ -448,20 +448,207 @@ static void select_client(uint32_t pid, uint32_t ctx)
 GL_APICALL void GL_APIENTRY glGetTexLevelParameteriv(GLenum, GLint, GLenum, GLint *);
 
 #include "line_append.h"
+#include "watch_budget.h"
+#include "frame_summary.h"
+#include "fbo_trace.h"
 #include "guest_bounds.h"
+#include <sys/time.h>
+
+/* MHI2_GL_FRAME_SUMMARY=1 (see frame_summary.h); off by default. */
+static struct frame_summary fsum;
+static int fsum_enabled(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *s = getenv("MHI2_GL_FRAME_SUMMARY"); on = s && *s == '1'; }
+    return on;
+}
+
+/* Color attachment 0 of the bound framebuffer: object name and size (0 and
+ * 0x0 for the window or an attachment it cannot size). */
+static void fbo_color_size(GLint *name, int *w, int *h)
+{
+    GLint type = 0;
+    *name = 0; *w = *h = 0;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                          GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                          GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, name);
+    if (type == GL_TEXTURE && *name) {
+        GLint saved = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &saved);
+        glBindTexture(GL_TEXTURE_2D, *name);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, w);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, h);
+        glBindTexture(GL_TEXTURE_2D, saved);
+    } else if (type == GL_RENDERBUFFER && *name) {
+        GLint saved = 0;
+        glGetIntegerv(GL_RENDERBUFFER_BINDING, &saved);
+        glBindRenderbuffer(GL_RENDERBUFFER, *name);
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, w);
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, h);
+        glBindRenderbuffer(GL_RENDERBUFFER, saved);
+    }
+}
+
+/* MHI2_GL_TRACE_TEXDIR=<dir>: with MHI2_GL_TRACE_DRAWS, write each traced
+ * sampler's texture (bound to the current framebuffer) once, as
+ * <dir>/tex-<name>-<w>x<h>.pam (RGBA, rows bottom-up as GL reads them). */
+static void dump_texture(GLint tex, GLint w, GLint h)
+{
+    static const char *dir; static int init; static unsigned char seen[4096];
+    if (!init) { dir = getenv("MHI2_GL_TRACE_TEXDIR"); init = 1; }
+    if (!dir || tex <= 0 || tex >= (GLint)sizeof(seen) || seen[tex] || w <= 0 || h <= 0 ||
+        w > 4096 || h > 4096)
+        return;
+    seen[tex] = 1;
+    unsigned char *px = malloc((size_t)w * h * 4);
+    if (!px) return;
+    read_rgba(0, 0, w, h, px);
+    char path[512];
+    snprintf(path, sizeof(path), "%s/tex-%d-%dx%d.pam", dir, tex, w, h);
+    FILE *f = fopen(path, "wb");
+    if (f) {
+        fprintf(f, "P7\nWIDTH %d\nHEIGHT %d\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", w, h);
+        fwrite(px, 4, (size_t)w * h, f);
+        fclose(f);
+    }
+    free(px);
+}
+
+/* MHI2_GL_TRACE_FBO (see fbo_trace.h): off unless set. */
+static struct fbo_trace ftrace;
+static int ftrace_enabled(void)
+{
+    static int on = -1;
+    if (on < 0) on = fbo_trace_parse(&ftrace, getenv("MHI2_GL_TRACE_FBO"));
+    return on;
+}
+
+/* At the end of traced frame `swap`, write the color texture of every
+ * framebuffer drawn in it as <MHI2_GL_TRACE_TEXDIR>/fbo-<fbo>-tex-<tex>-<w>x<h>-s<swap>.pam
+ * and log the framebuffer -> texture mapping. */
+static void ftrace_dump_frame(unsigned long swap)
+{
+    const char *dir = getenv("MHI2_GL_TRACE_TEXDIR");
+    GLint saved = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &saved);
+    for (unsigned i = 0; i < ftrace.n; i++) {
+        unsigned fbo = ftrace.t[i].fbo, tex = ftrace.t[i].tex; int w = ftrace.t[i].w, h = ftrace.t[i].h;
+        fprintf(stderr, "fbotex swap %lu fbo %u tex %u %dx%d\n", swap, fbo, tex, w, h);
+        if (!dir || !tex || w <= 0 || h <= 0 || w > 4096 || h > 4096) continue;
+        unsigned char *px = malloc((size_t)w * h * 4);
+        if (!px) continue;
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        read_rgba(0, 0, w, h, px);
+        char path[512];
+        snprintf(path, sizeof(path), "%s/fbo-%u-tex-%u-%dx%d-s%lu.pam", dir, fbo, tex, w, h, swap);
+        FILE *f = fopen(path, "wb");
+        if (f) {
+            fprintf(f, "P7\nWIDTH %d\nHEIGHT %d\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", w, h);
+            fwrite(px, 4, (size_t)w * h, f);
+            fclose(f);
+        }
+        free(px);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, saved);
+    ftrace.n = 0;
+}
+
+static unsigned long trace_swaps;     /* frames swapped so far */
+static long trace_frame = -1;         /* frame to trace, -1: none */
+static uint64_t shader_fw_hash[4096]; /* host shader -> guest binary hash */
 
 /* MHI2_GL_TRACE_DRAWS=<uniform name>: for draws whose program has that
- * uniform, log the draw state, blending and the program's float uniforms
- * (the first 80 such draws and every 500th after). */
-static void trace_draw(unsigned op)
+ * uniform ("*": every program), log the draw state, blending and the
+ * program's float uniforms (the first 80 such draws and every 500th after).
+ * MHI2_GL_TRACE_FRAME=<n>: instead, every such draw after the n-th swap and
+ * before the next one (MHI2_GL_TRACE_TRIGGER=<file> picks the frame at run
+ * time: the one after the file appears). */
+/* MHI2_GL_TRACE_PROBE="x,y x,y ...": with MHI2_GL_TRACE_FRAME, read those
+ * pixels (GL window coordinates of the bound framebuffer) before and after
+ * each traced draw and log the ones the draw changed. */
+static int probe_n = -1, probe_xy[32][2];
+
+static void probe_init(void)
+{
+    if (probe_n >= 0) return;
+    const char *s = getenv("MHI2_GL_TRACE_PROBE");
+    probe_n = 0;
+    while (s && probe_n < 32 && sscanf(s, "%d,%d", &probe_xy[probe_n][0], &probe_xy[probe_n][1]) == 2) {
+        probe_n++;
+        s = strchr(s, ' ');
+        if (s) s++;
+    }
+}
+
+/* Set probe pixel i to rgba (0..255) without disturbing scissor, mask or
+ * clear color. */
+static void probe_set(int i, const unsigned char *c)
+{
+    GLboolean sc = glIsEnabled(GL_SCISSOR_TEST), mask[4];
+    GLint box[4]; GLfloat cc[4];
+    glGetIntegerv(GL_SCISSOR_BOX, box); glGetFloatv(GL_COLOR_CLEAR_VALUE, cc);
+    glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+    glEnable(GL_SCISSOR_TEST); glScissor(probe_xy[i][0], probe_xy[i][1], 1, 1);
+    glColorMask(1, 1, 1, 1);
+    glClearColor(c[0] / 255.f, c[1] / 255.f, c[2] / 255.f, c[3] / 255.f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(cc[0], cc[1], cc[2], cc[3]);
+    glColorMask(mask[0], mask[1], mask[2], mask[3]);
+    glScissor(box[0], box[1], box[2], box[3]);
+    if (!sc) glDisable(GL_SCISSOR_TEST);
+}
+
+/* Sentinel probe around one traced draw: stage 0 saves each probe pixel and
+ * paints it magenta, stage 1 (after a first draw) records what the draw left
+ * on magenta and restores the saved pixel, stage 2 (after the real draw)
+ * logs every probe the draw touched as "x,y before>after over-magenta". */
+static unsigned char probe_pre[32][4], probe_mag[32][4];
+static void trace_probe(int stage, unsigned long count)
+{
+    static const unsigned char magenta[4] = {255, 0, 255, 255};
+    probe_init();
+    char line[1024]; int n = 0, hit = 0;
+    n = append(line, sizeof(line), n, "probe %lu", count);
+    for (int i = 0; i < probe_n && n < (int)sizeof(line) - 60; i++) {
+        unsigned char px[4] = {0};
+        read_rgba(probe_xy[i][0], probe_xy[i][1], 1, 1, px);
+        if (stage == 0) { memcpy(probe_pre[i], px, 4); probe_set(i, magenta); continue; }
+        if (stage == 1) { memcpy(probe_mag[i], px, 4); probe_set(i, probe_pre[i]); continue; }
+        if (!memcmp(probe_mag[i], magenta, 4)) continue;
+        hit++;
+        n = append(line, sizeof(line), n, " %d,%d %02x%02x%02x%02x>%02x%02x%02x%02x m%02x%02x%02x%02x",
+                   probe_xy[i][0], probe_xy[i][1], probe_pre[i][0], probe_pre[i][1], probe_pre[i][2],
+                   probe_pre[i][3], px[0], px[1], px[2], px[3],
+                   probe_mag[i][0], probe_mag[i][1], probe_mag[i][2], probe_mag[i][3]);
+    }
+    if (stage == 2 && hit) fprintf(stderr, "%s\n", line);
+}
+
+static unsigned long trace_count; /* number of the last traced draw */
+static int trace_force;           /* log this draw whatever the filters */
+
+static int trace_draw(unsigned op)
 {
     static const char *want; static int init; static unsigned long count;
-    if (!init) { want = getenv("MHI2_GL_TRACE_DRAWS"); init = 1; }
+    if (!init) {
+        const char *f = getenv("MHI2_GL_TRACE_FRAME");
+        want = getenv("MHI2_GL_TRACE_DRAWS");
+        if (f) trace_frame = atol(f);
+        init = 1;
+    }
+    long frame = trace_frame;
     GLint program = 0, fbo = 0, view[4] = {0}, src = 0, dst = 0, uniforms = 0;
-    if (!want) return;
     glGetIntegerv(GL_CURRENT_PROGRAM, &program);
-    if (!program || glGetUniformLocation(program, want) < 0) return;
-    if (count++ >= 80 && count % 500) return;
+    if (trace_force) { count++; goto log; }
+    if (!want) return 0;
+    if (!program || (strcmp(want, "*") && glGetUniformLocation(program, want) < 0)) return 0;
+    if (frame >= 0) {
+        if ((long)trace_swaps != frame) return 0;
+        count++;
+    } else if (count++ >= 80 && count % 500) return 0;
+    trace_count = count;
+log:
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
     glGetIntegerv(GL_VIEWPORT, view);
     glGetIntegerv(GL_BLEND_SRC_RGB, &src); glGetIntegerv(GL_BLEND_DST_RGB, &dst);
@@ -469,6 +656,14 @@ static void trace_draw(unsigned op)
     int n = append(line, sizeof(line), 0, "draw %u pid %u op %u prog %d fbo %d view %d,%d %dx%d blend %d %x/%x",
                      (unsigned)count, current_pid, op, program, fbo, view[0], view[1], view[2], view[3],
                      glIsEnabled(GL_BLEND), src, dst);
+    {   /* which guest binaries the program came from */
+        GLuint attached[2]; GLsizei shaders = 0;
+        glGetAttachedShaders(program, 2, &shaders, attached);
+        for (GLsizei i = 0; i < shaders; i++)
+            if (attached[i] < 4096 && shader_fw_hash[attached[i]])
+                n = append(line, sizeof(line), n, " fw %016llx",
+                           (unsigned long long)shader_fw_hash[attached[i]]);
+    }
     if (program) glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &uniforms);
     for (GLint i = 0; i < uniforms && n < (int)sizeof(line) - 80; i++) {
         char name[64]; GLint size; GLenum type; GLfloat v[4];
@@ -498,10 +693,8 @@ static void trace_draw(unsigned op)
             GLuint tmp; glGenFramebuffers(1, &tmp); glBindFramebuffer(GL_FRAMEBUFFER, tmp);
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
             if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
-                GLint store[PIXEL_STORE_PARAMS];
-                pixel_store_tight(store);
-                glReadPixels(w / 2, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, texel);
-                pixel_store_restore(store);
+                read_rgba(w / 2, h / 2, 1, 1, texel);
+                dump_texture(tex, w, h);
             }
             glBindFramebuffer(GL_FRAMEBUFFER, saved_fbo); glDeleteFramebuffers(1, &tmp);
         }
@@ -531,6 +724,8 @@ static void trace_draw(unsigned op)
                       a, on, buffer, size, type, stride, pointer);
     }
     fprintf(stderr, "%s\n", line);
+    if (frame >= 0 && !trace_force) { trace_probe(0, count); return 1; }
+    return 0;
 }
 
 
@@ -683,6 +878,7 @@ static void serve(int cfd)
 
     for (;;) {
         uint32_t hdr[2];
+        if (trace) fprintf(stderr, "glhost wait\n");
         if (read_full(cfd, hdr, 8) < 0) break;
         uint32_t op = hdr[0], len = hdr[1];
         if (len > 64 * 1024 * 1024) break;
@@ -693,6 +889,7 @@ static void serve(int cfd)
             if (!p) { fprintf(stderr, "glhost: OOM %u\n", len); break; }
         }
         if (len && read_full(cfd, p, len) < 0) break;
+        if (trace) fprintf(stderr, "glhost payload op=%u\n", op);
         if(capture){fwrite(hdr,1,8,capture);fwrite(p,1,len,capture);fflush(capture);}
         /* Pre-merge Audi shims used 128 for a 12-byte query. Porsche 128
          * carries at least 24 bytes. Retain both wire formats without ambiguity. */
@@ -787,13 +984,35 @@ static void serve(int cfd)
         case 4:  ensure_window(0, 0); menu_texture_reset_draw(); glClear(u32(p, 0)); break;
         case 5:  ensure_window(0, 0);
                  menu_texture_reset_draw();
+                 if (ftrace_enabled() && fbo_trace_active(&ftrace, frames)) ftrace_dump_frame(frames);
                  if(!primary_display_pid || current_pid==primary_display_pid)
                      dump_frame(frame_path());
                  if(dump_clients){char path[128];snprintf(path,sizeof(path),"/tmp/mhi2-client-%u.ppm",current_pid);dump_frame(path);}
+                 /* MHI2_GL_FRAME_SERIES=<dir>: keep the first 64 swapped frames. */
+                 { const char *dir=getenv("MHI2_GL_FRAME_SERIES");
+                   if(dir&&*dir&&frames<64){char path[4096];
+                       snprintf(path,sizeof(path),"%s/frame-%03lu-%u.ppm",dir,frames,current_pid);dump_frame(path);} }
                  eglSwapBuffers(display, surface);
+                 if (fsum_enabled()) { char fl[1024]; struct timeval tv; gettimeofday(&tv, NULL);
+                     frame_summary_line(&fsum, fl, sizeof(fl), frames, current_pid,
+                                        (unsigned long long)tv.tv_sec * 1000 + tv.tv_usec / 1000);
+                     fprintf(stderr, "%s\n", fl); }
                  if (frames < 3 || (frames % 120) == 0)
                      fprintf(stderr, "glhost: %lu frames swapped\n", frames + 1);
-                 frames++; break;
+                 frames++; trace_swaps = frames;
+                 if (ftrace_enabled()) fbo_trace_swap(&ftrace);
+                 if (ftrace_enabled() && fbo_trace_active(&ftrace, frames)) {
+                     trace_frame = (long)frames;
+                     fprintf(stderr, "glhost: tracing frame %lu (fbo span)\n", frames);
+                 }
+                 {   /* MHI2_GL_TRACE_TRIGGER=<file>: when it appears, trace the next frame */
+                     const char *t = getenv("MHI2_GL_TRACE_TRIGGER");
+                     if (t && !access(t, F_OK) && !unlink(t)) {
+                         trace_frame = (long)frames;
+                         fprintf(stderr, "glhost: tracing frame %lu\n", frames);
+                     }
+                 }
+                 break;
         case 6:  ensure_window(0, 0); glFinish(); break;
 
         case 7: { /* glCreateShader {id, type} */
@@ -898,13 +1117,51 @@ static void serve(int cfd)
             struct BlendState saved;
             begin_binary_blend(mode,&saved);
             select_draw_textures();
-            trace_draw(op);
+            if(fsum_enabled()){GLint ff=0,ft=0;int fw=0,fh=0;glGetIntegerv(GL_FRAMEBUFFER_BINDING,&ff);
+                if(ff)fbo_color_size(&ft,&fw,&fh);frame_summary_add(&fsum,(unsigned)ff,fw,fh);}
+            if(ftrace_enabled()){GLint ff=0,ft=0;int fw=0,fh=0;glGetIntegerv(GL_FRAMEBUFFER_BINDING,&ff);
+                if(ff)fbo_color_size(&ft,&fw,&fh);
+                if(fbo_trace_draw(&ftrace,trace_swaps,(unsigned)ff,(unsigned)ft,fw,fh)&&trace_frame!=(long)trace_swaps){
+                    trace_frame=(long)trace_swaps;
+                    fprintf(stderr,"glhost: tracing frame %lu (fbo %d %dx%d)\n",trace_swaps,ff,fw,fh);}}
+            int traced=trace_draw(op);
+            /* MHI2_GL_TRACE_WATCH=1 with MHI2_GL_TRACE_PROBE: around every
+             * draw to a watched target, log the draws that change a probe
+             * pixel. Targets: the window, plus the framebuffers that
+             * MHI2_GL_TRACE_WATCH_FBO picks ("*" or "WxH" of the color
+             * attachment), where dirty-region compositors draw static
+             * widgets once. MHI2_GL_TRACE_WATCH_FROM=<swap> skips the boot
+             * frames, which would otherwise use up the budget of 40 lines
+             * per probe per target (framebuffer id and attachment size). */
+            static int watch=-1; static unsigned long watch_from; static const char *watch_fbo;
+            static struct watch_budget wb={.limit=40};
+            unsigned char wpre[32][4]; GLint wfbo=0,wtex=0; int ww=0,wh=0,won=0;
+            if(watch<0){const char *w=getenv("MHI2_GL_TRACE_WATCH");watch=w&&*w=='1';probe_init();
+                const char *f=getenv("MHI2_GL_TRACE_WATCH_FROM");watch_from=f?strtoul(f,NULL,10):0;
+                watch_fbo=getenv("MHI2_GL_TRACE_WATCH_FBO");}
+            if(watch&&!traced&&trace_swaps>=watch_from){glGetIntegerv(GL_FRAMEBUFFER_BINDING,&wfbo);
+                if(wfbo)fbo_color_size(&wtex,&ww,&wh);
+                won=watch_wants(watch_fbo,(unsigned)wfbo,ww,wh);
+                if(won)for(int i=0;i<probe_n;i++)read_rgba(probe_xy[i][0],probe_xy[i][1],1,1,wpre[i]);}
+            for(int pass=traced?0:1;pass<2;pass++){   /* traced: a sentinel pass first */
             if(op==31)glDrawArrays(u32(p,0),i32(p,4),i32(p,8));
             else if(op==129){GLint binding;glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING,&binding);
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,0);glDrawElements(u32(p,0),i32(p,4),u32(p,8),p+16);
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,binding);
             }else glDrawElements(u32(p,0),i32(p,4),u32(p,8),(const void *)(uintptr_t)u32(p,12));
+            if(traced&&pass==0)trace_probe(1,trace_count);
+            }
+            if(won){char wl[512];int wn=0,ch=0;
+                wn=append(wl,sizeof(wl),wn,"watch swap %lu fbo %d tex %d %dx%d",trace_swaps,wfbo,wtex,ww,wh);
+                for(int i=0;i<probe_n;i++){unsigned char px[4];
+                    if(wfbo&&(probe_xy[i][0]>=ww||probe_xy[i][1]>=wh))continue;
+                    read_rgba(probe_xy[i][0],probe_xy[i][1],1,1,px);
+                    if(memcmp(px,wpre[i],4)&&watch_take(&wb,(unsigned)wfbo,ww,wh,i)){ch++;
+                        wn=append(wl,sizeof(wl),wn," %d,%d %02x%02x%02x%02x>%02x%02x%02x%02x",probe_xy[i][0],probe_xy[i][1],
+                                  wpre[i][0],wpre[i][1],wpre[i][2],wpre[i][3],px[0],px[1],px[2],px[3]);}}
+                if(ch){fprintf(stderr,"%s\n",wl);trace_force=1;trace_draw(op);trace_force=0;}}
             end_binary_blend(mode,&saved);
+            if(traced)trace_probe(2,trace_count);
             if(menu_binding)glBindTexture(GL_TEXTURE_2D,menu_binding);
             break;
         }
@@ -992,6 +1249,7 @@ static void serve(int cfd)
             uint64_t hash = UINT64_C(14695981039346656037);
             for (unsigned i=0;i<size;i++) hash=(hash^binary[i])*UINT64_C(1099511628211);
             bool matched=false;
+            if (count == 1 && M(u32(p,12)) < 4096) shader_fw_hash[M(u32(p,12))] = hash;
             if (count == 1) {
                 unsigned mode;
                 char *owned;
