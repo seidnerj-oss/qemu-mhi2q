@@ -71,9 +71,14 @@ Extra QEMU arguments go at the end. Useful ones:
 
 - `-d unimp,guest_errors -D qemu.log` logs accesses to registers that have no
   model, and RTOS commands that have no real answer.
-- `-chardev socket,id=mcu,path=mcu.sock,server=on,wait=off -serial chardev:mcu`
-  serves UART1, the link to the unit's MCU, on a Unix socket for a program of
-  your own. This repository has none.
+
+Options of `run.sh` go before the QEMU binary:
+
+- `--console-sock <path>` serves UART0 on a Unix socket, so that a program of
+  your own can use the console. The log still goes to standard output.
+- `--mcu-sock <path>` serves UART1, the link to the unit's MCU, on a Unix
+  socket for a program of your own. This repository has none.
+- `--append <args>` adds kernel command line arguments, and can be repeated.
 
 Guest writes to the flash stay in memory. `nand.img` never changes, and each
 run starts from the same state.
