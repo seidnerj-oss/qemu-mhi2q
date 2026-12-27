@@ -51,3 +51,7 @@ config VIRTIO_SND
     bool
     default y
     depends on VIRTIO
+
+config TLV320DAC3100
+    bool
+    depends on I2C
