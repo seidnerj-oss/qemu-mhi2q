@@ -401,6 +401,7 @@ static void select_client(uint32_t pid, uint32_t ctx)
 GL_APICALL void GL_APIENTRY glGetTexLevelParameteriv(GLenum, GLint, GLenum, GLint *);
 
 #include "line_append.h"
+#include "guest_bounds.h"
 
 /* MHI2_GL_TRACE_DRAWS=<uniform name>: for draws whose program has that
  * uniform, log the draw state, blending and the program's float uniforms
@@ -794,11 +795,15 @@ static void serve(int cfd)
         case 16: glBindBuffer(u32(p,0), bound_name(u32(p,4), glGenBuffers)); break;
         case 17: { /* glBufferData {target, size, usage, data} */
             uint32_t tgt = u32(p,0), sz = u32(p,4), usage = u32(p,8);
-            const void *data = (len >= 12 + sz && sz) ? (p + 12) : NULL;
+            /* The guest's GLsizeiptr is 32-bit signed. In 32 bits, 12 + sz
+             * wrapped for sz near 4 GiB and passed a data-less record as one
+             * carrying sz bytes. */
+            if (sz > INT32_MAX) { GUEST_DROP("glBufferData of %u bytes\n", sz); break; }
+            const void *data = (sz && payload_holds(len, 12, sz)) ? (p + 12) : NULL;
             glBufferData(tgt, sz, data, usage); } break;
         case 18: { /* glBufferSubData {target, offset, size, data} */
             uint32_t tgt = u32(p,0), off = u32(p,4), sz = u32(p,8);
-            glBufferSubData(tgt, off, sz, (len >= 12 + sz && sz) ? (p + 12) : NULL); } break;
+            glBufferSubData(tgt, off, sz, (sz && payload_holds(len, 12, sz)) ? (p + 12) : NULL); } break;
 
         case 19: { /* Guest pointers are offsets into a bound VBO only. */
             GLint binding = 0;
@@ -811,24 +816,7 @@ static void serve(int cfd)
                                   i32(p,16), (const void *)(uintptr_t)u32(p,20)); break;
         }
         case 138: { /* Maximum EBO index for copying guest client attributes. */
-            uint32_t maximum = UINT32_MAX, count = u32(p,0), type = u32(p,4), offset = u32(p,8);
-            unsigned width = type == GL_UNSIGNED_BYTE ? 1 : (type == GL_UNSIGNED_SHORT ? 2 : (type == GL_UNSIGNED_INT ? 4 : 0));
-            GLint size = 0;
-            glGetBufferParameteriv(GL_ELEMENT_ARRAY_BUFFER, GL_BUFFER_SIZE, &size);
-            void *(*map)(GLenum, GLintptr, GLsizeiptr, GLbitfield) = (void *)eglGetProcAddress("glMapBufferRange");
-            GLboolean (*unmap)(GLenum) = (void *)eglGetProcAddress("glUnmapBuffer");
-            if (width && count && map && unmap && (uint64_t)offset+(uint64_t)count*width <= (uint32_t)size) {
-                const uint8_t *indices = map(GL_ELEMENT_ARRAY_BUFFER, offset, (size_t)count*width, 1 /* GL_MAP_READ_BIT */);
-                if (indices) {
-                    maximum = 0;
-                    for (uint32_t i = 0; i < count; i++) {
-                        uint32_t value = 0;
-                        memcpy(&value, indices+(size_t)i*width, width);
-                        if (value > maximum) maximum = value;
-                    }
-                    unmap(GL_ELEMENT_ARRAY_BUFFER);
-                }
-            }
+            uint32_t maximum = buffered_max_index(u32(p,0), u32(p,4), u32(p,8));
             fwrite(&maximum, 4, 1, stdout); fflush(stdout);
             break;
         }
@@ -856,6 +844,7 @@ static void serve(int cfd)
             glBindBuffer(GL_ARRAY_BUFFER,binding);break;
         }
         case 31: case 32: case 129: {
+            if(!draw_in_bounds(op,p))break;
             GLuint menu_binding=menu_texture_begin_draw(op,p,len);
             unsigned mode=blend->program[blend->active_program];
             struct BlendState saved;
@@ -914,19 +903,30 @@ static void serve(int cfd)
                  break; }
         case 52: { /* glTexImage2D {target,level,ifmt,w,h,border,fmt,type,size,data} */
             uint32_t sz = u32(p,32);
+            if (sz && texture_upload_bytes(i32(p,12), i32(p,16), u32(p,24), u32(p,28)) > sz) {
+                GUEST_DROP("glTexImage2D %dx%d %#x/%#x with only %u bytes\n",
+                           i32(p,12), i32(p,16), u32(p,24), u32(p,28), sz);
+                break;
+            }
             if (menu_texture_upload(52,p,len)) break;
             select_texture_slot(u32(p,0));
             glTexImage2D(tex_target(u32(p,0)), i32(p,4), i32(p,8), i32(p,12), i32(p,16), i32(p,20),
-                         u32(p,24), u32(p,28), (sz && len >= 36 + sz) ? (p + 36) : NULL); } break;
+                         u32(p,24), u32(p,28), (sz && payload_holds(len, 36, sz)) ? (p + 36) : NULL); } break;
         case 53: select_texture_slot(u32(p,0)); glTexParameteri(tex_target(u32(p,0)), u32(p,4), i32(p,8)); break;
         case 54: glActiveTexture(u32(p,0)); blend->active_unit = u32(p,0) - GL_TEXTURE0; break;
         case 55: glPixelStorei(u32(p,0), i32(p,4)); break;
         case 56: { /* glTexSubImage2D {target,level,x,y,w,h,fmt,type,size,data} */
             uint32_t sz = u32(p,32);
+            /* Unlike glTexImage2D, no data (sz 0) is no allocation-only form. */
+            if (texture_upload_bytes(i32(p,16), i32(p,20), u32(p,24), u32(p,28)) > sz) {
+                GUEST_DROP("glTexSubImage2D %dx%d %#x/%#x with only %u bytes\n",
+                           i32(p,16), i32(p,20), u32(p,24), u32(p,28), sz);
+                break;
+            }
             if (menu_texture_upload(56,p,len)) break;
             select_texture_slot(u32(p,0));
             glTexSubImage2D(tex_target(u32(p,0)), i32(p,4), i32(p,8), i32(p,12), i32(p,16), i32(p,20),
-                            u32(p,24), u32(p,28), (sz && len >= 36 + sz) ? (p + 36) : NULL); } break;
+                            u32(p,24), u32(p,28), (sz && payload_holds(len, 36, sz)) ? (p + 36) : NULL); } break;
         case 57: select_texture_slot(u32(p,0)); glGenerateMipmap(tex_target(u32(p,0))); break;
         case 58: { float v; memcpy(&v, p+8, 4); select_texture_slot(u32(p,0)); glTexParameterf(tex_target(u32(p,0)), u32(p,4), v); } break;
 
