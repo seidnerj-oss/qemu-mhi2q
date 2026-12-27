@@ -122,7 +122,11 @@ coding, `key MENU`, `enc select +1`, `+1` and `-1` sent from the CLI open
 the main menu with the sedan and move Radio, Media, Telephone, Media.
 The first try started the provider at
 00:00:47, its spawn timed out and the service manager reset the system;
-it now starts after the sec-30 block's 26 s sleep.
+it now starts after the sec-30 block's 26 s sleep. The provider also serves
+DSIPowerManagement and reports clamp 15 as on; without it the HMI disables
+menu entries that need the ignition. `keypanel/build.sh <out dir> my.c` links
+more services into it (`keypanel/keypanel.h`). The change to one process per
+link with these services has run its host tests only, not a boot.
 
 `--emu-no-sdcc-slots` is a BYPASS for hardware the emulator does not
 model: startup.sh starts devb-sdmmc for the two SD card slots (sdio
