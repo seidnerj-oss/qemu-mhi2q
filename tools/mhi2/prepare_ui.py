@@ -14,6 +14,7 @@ import subprocess
 import sys
 import zlib
 
+from emu_map_wait import skip_map_wait
 from lzo_library import load_lzo2
 from sparse_copy import copy_sparse
 from qnx6_read import Qnx6
@@ -63,6 +64,10 @@ def main():
     ap.add_argument('--app', type=Path, required=True)
     ap.add_argument('--formatted-disk', type=Path, required=True)
     ap.add_argument('--output', type=Path, required=True)
+    ap.add_argument('--emu-skip-map-wait', action='store_true',
+                    help='DIAGNOSTIC, emulator-only: patch the generated eMMC so the HMI does not '
+                         'wait 20 s per startup retry for a map database that is not installed '
+                         '(WAIT_FOR_MAP_AVAILABLE 20000 -> 00001). Never use for a device.')
     args = ap.parse_args()
     for path in (args.base / 'nor.bin', args.base / 'iram.bin',
                  args.main_ifs / 'imagefs.bin', args.app, args.formatted_disk):
@@ -125,6 +130,7 @@ def main():
         with args.app.open('rb') as src:
             while chunk := src.read(8*1024*1024):
                 out.write(chunk)
+    map_wait_offset = skip_map_wait(args.app, disk, start * 512) if args.emu_skip_map_wait else None
     fs = Qnx6(str(disk), start*512)
     ino = 1
     for name in ('img_restore', 'main_stage2.ifs.lzo'):
@@ -144,7 +150,8 @@ def main():
     report = {'metadata': 'metainfo2.txt', 'firmware_train': train, 'shader_cache': 'shaders', 'base': str(args.base), 'app': str(args.app),
               'graphics_bridge': replacements,
               'startup': 'production startup plus diagnostic shell',
-              'hmi_executable': 'unchanged', 'emulator_only': True}
+              'hmi_executable': 'unchanged', 'emulator_only': True,
+              'diagnostic_emu_skip_map_wait': map_wait_offset}
     (args.output / 'ui-manifest.json').write_text(json.dumps(report, indent=2)+'\n')
     print(args.output)
 

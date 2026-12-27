@@ -216,16 +216,20 @@ def build(srcdir, outpath, slack_blocks=512, partition_blocks=None):
     inode_capacity = num_inodes + INODE_SLACK
     inode_data_blocks = (inode_capacity*128 + BS - 1)//BS
     I = total_blocks_for(inode_data_blocks)                       # inode-tree blocks (system)
+    # A partition larger than the content grows the file system to fill it;
+    # the bitmap must cover every block, or the driver finds no free block
+    # past the content's end and fails every allocation with ENOSPC.
+    min_blocks = partition_blocks - SBLKS_OFF - 1 if partition_blocks is not None else 0
     B = 1
     for _ in range(12):                                           # converge bitmap size
         SYS = I + B
-        num_blocks = 2*SYS + U
+        num_blocks = max(2*SYS + U, min_blocks)
         bm_data = (((num_blocks + 7)//8) + BS - 1)//BS
         nB = total_blocks_for(bm_data)
         if nB == B: break
         B = nB
     SYS = I + B
-    num_blocks = 2*SYS + U
+    num_blocks = max(2*SYS + U, min_blocks)
     user_base = 2*SYS
     qb.sys_next = 0
     qb.user_next = user_base
@@ -285,9 +289,6 @@ def build(srcdir, outpath, slack_blocks=512, partition_blocks=None):
     SYSTEM_AREA = 2*SYS
 
     # ---- assemble & write image ----
-    if partition_blocks is not None:
-        num_blocks = max(num_blocks, partition_blocks - SBLKS_OFF - 1)
-        free_blocks = num_blocks - used_total
     total_disk_blocks = num_blocks + SBLKS_OFF + 1   # +1 for SB#2 area
     f = qb.f
     f.truncate(total_disk_blocks * BS)
