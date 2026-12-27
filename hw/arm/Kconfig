@@ -787,3 +787,16 @@ config AXIADO_EVK
     default y
     depends on TCG && ARM
     select AXIADO_SOC
+
+config PIONEER_GEMINI
+    bool
+    default y
+    depends on TCG && ARM
+    select A15MPCORE
+    select GEMINI_FB
+    select GEMINI_RTOS_IPC
+    select GEMINI_SYSREGS
+    select SUNPLUS_SPINAND
+    select SUNPLUS_UART
+    select UNIMP
+    select USB_EHCI_SYSBUS
