@@ -1,12 +1,13 @@
-# Car head-unit emulators
+# Car head-unit and instrument cluster emulators
 
-This experimental QEMU fork emulates several car head units, each running its
-own original software:
+This experimental QEMU fork emulates several car head units and an instrument
+cluster, each running its own original software:
 
 | Device | Chip | Machine | Status | Guide |
 | --- | --- | --- | --- | --- |
 | Harman MHI2 head unit (Audi, Volkswagen, Porsche) | NVIDIA Tegra 3 | `mhi2-harman` | Boots three firmware trains to their user interface, with sound, Wi-Fi, Bluetooth and an emulated modem | This page, from [MHI2](#mhi2-head-unit) on |
 | Harman MHI2Q head unit (Audi) | Qualcomm APQ8064 | `mhi2q` | Boots one firmware train to its services and, with optional graphics forwarding, to the idle screen of its user interface. Several boot blockers are bypassed | [docs/mhi2q](docs/mhi2q/README.md) |
+| Audi virtual cockpit AU491 instrument cluster | NVIDIA Tegra 3 | `mhi2-au491` | Stock firmware 0379 boots to the drawn dials with GL forwarding; vehicle signals come from a stand-in | [docs/au491](docs/au491/README.md) |
 | Pioneer DMH-AP6650BT head unit | Sunplus "GEMINI" | `pioneer-gemini` | Boots its kernel and starts its user interface, which waits for a microcontroller that has no model yet. No touch or sound | [docs/pioneer-gemini.md](docs/pioneer-gemini.md) |
 
 You supply the firmware for every device; none is included here.

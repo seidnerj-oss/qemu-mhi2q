@@ -1,5 +1,5 @@
-Car head-unit emulators (QEMU fork)
-===================================
+Car head-unit and instrument cluster emulators (QEMU fork)
+==========================================================
 
 For the devices this fork adds and how to boot them, see
 `README.md <README.md>`_.
