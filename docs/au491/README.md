@@ -33,6 +33,8 @@ EGL and GLES and the FFmpeg libraries, found with pkg-config.
 and lld (no QNX SDK): the GL forwarding shim as `libEGL.so` and
 `libGLESv2.so`, and the cluster link stand-in as `libnvspislave.so`.
 
+On macOS, install clang and lld with `brew install llvm lld`.
+
 ## What you must supply
 
 Firmware is not included and never will be. You need the unit's update
