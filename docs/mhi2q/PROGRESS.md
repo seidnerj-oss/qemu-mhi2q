@@ -139,8 +139,9 @@ The first try started the provider at
 it now starts after the sec-30 block's 26 s sleep. The provider also serves
 DSIPowerManagement and reports clamp 15 as on; without it the HMI disables
 menu entries that need the ignition. `keypanel/build.sh <out dir> my.c` links
-more services into it (`keypanel/keypanel.h`). The change to one process per
-link with these services has run its host tests only, not a boot.
+more services into it (`keypanel/keypanel.h`). The standard provider
+boots as one process per link; a link with more services has run its host
+tests only, not a boot.
 
 `--emu-edit my_edit.py[=ARGUMENT]` applies edits of your own to the generated
 eMMC image; `prepare.py --help` describes the two functions it calls.

@@ -190,6 +190,7 @@ guest has read the last word of the current one.
 ninja tests/qtest/pioneer-gemini-test
 QTEST_QEMU_BINARY=./qemu-system-arm tests/qtest/pioneer-gemini-test
 python3 -m unittest ../tools/pioneer-gemini/test_prepare.py
+python3 -m unittest ../tools/pioneer-gemini/test_run.py
 ```
 
 They use synthetic data only and need no firmware.
