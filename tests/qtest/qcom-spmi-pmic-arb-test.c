@@ -7,6 +7,7 @@
 
 #include "qemu/osdep.h"
 #include "libqtest-single.h"
+#include "qemu/bitops.h"
 
 #define CORE            0x0200f000
 #define TABLE           (CORE + 0x800)
@@ -15,6 +16,7 @@
 #define INTR            0x03800000
 #define INTR_SUMMARY    0x03900000
 #define OWNER           0x0200a700
+#define TREE            0x0200ab00
 #define L2VIC_PENDING2  0x04110508
 #define PMIC_LINE       (1u << (75 - 64))
 #define CHANNELS        128
@@ -242,12 +244,43 @@ static void test_interrupts(void)
     g_assert_false(pmic_line());
 }
 
+/* The tree of peripheral numbers leads to the same channels as the table. */
+static void test_tree(void)
+{
+    unsigned count = 0;
+
+    for (unsigned i = 0; i < CHANNELS; i++) {
+        uint32_t ppid = readl(TABLE + i * 4) >> 8;
+        unsigned next = 0, steps = 0;
+        bool is_word = ppid != 0;
+
+        count += is_word;
+        while (is_word) {
+            uint32_t word = readl(TREE + next * 4);
+
+            g_assert_cmpuint(steps++, <, 12);
+            if (extract32(ppid, word >> 18, 1)) {
+                is_word = extract32(word, 8, 1);
+                next = extract32(word, 0, 8);
+            } else {
+                is_word = extract32(word, 17, 1);
+                next = extract32(word, 9, 8);
+            }
+        }
+        if (ppid) {
+            g_assert_cmpuint(next, ==, i);
+        }
+    }
+    g_assert_cmpuint(count, >, 10);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
 
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/qcom-spmi-pmic-arb/identity", test_identity);
+    qtest_add_func("/qcom-spmi-pmic-arb/tree", test_tree);
     qtest_add_func("/qcom-spmi-pmic-arb/registers", test_registers);
     qtest_add_func("/qcom-spmi-pmic-arb/errors", test_errors);
     qtest_add_func("/qcom-spmi-pmic-arb/vadc", test_vadc);

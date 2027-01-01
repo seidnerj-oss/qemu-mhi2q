@@ -20,6 +20,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
+#include "qemu/host-utils.h"
 #include "qemu/log.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
@@ -47,6 +48,16 @@
 
 #define CNFG_SIZE           0x2100
 #define CNFG_OWNER          0x700
+/*
+ * A binary tree that finds the channel of a peripheral.  Each word tests one
+ * bit of the peripheral's number, and has a result for each value of the bit:
+ * a channel, or with the flag set the next word.
+ */
+#define CNFG_TREE           0xb00
+#define TREE_BIT_SHIFT      18
+#define TREE_0_NEXT         BIT(17)
+#define TREE_0_SHIFT        9
+#define TREE_1_NEXT         BIT(8)
 
 #define CHAN_CMD            0x00
 #define CHAN_CONFIG         0x04
@@ -155,6 +166,36 @@ static unsigned ppid_channel(uint16_t ppid)
         assert(chan < QCOM_SPMI_CHANNELS);
     }
     return chan;
+}
+
+/*
+ * Fill the tree for the channels from first to last, whose peripherals are in
+ * ascending order.  Returns the index of its first word.
+ */
+static unsigned build_tree(QcomSpmiPmicArbState *s, unsigned *count,
+                           unsigned first, unsigned last)
+{
+    unsigned index = (*count)++;
+    unsigned bit = 31 - clz32(channel_ppid(first) ^ channel_ppid(last));
+    unsigned split = first;
+    uint32_t val = bit << TREE_BIT_SHIFT;
+
+    while (!(channel_ppid(split) & BIT(bit))) {
+        split++;
+    }
+    if (split - first == 1) {
+        val |= first << TREE_0_SHIFT;
+    } else {
+        val |= TREE_0_NEXT |
+               build_tree(s, count, first, split - 1) << TREE_0_SHIFT;
+    }
+    if (split == last) {
+        val |= last;
+    } else {
+        val |= TREE_1_NEXT | build_tree(s, count, split, last);
+    }
+    s->tree[index] = val;
+    return index;
 }
 
 static bool channel_irq(const QcomSpmiPmicArbState *s, unsigned chan)
@@ -490,6 +531,9 @@ static uint64_t cnfg_read(void *opaque, hwaddr addr, unsigned size)
     if (addr >= CNFG_OWNER && addr < CNFG_OWNER + QCOM_SPMI_CHANNELS * 4) {
         return QCOM_SPMI_PMIC_ARB(opaque)->owner;
     }
+    if (addr >= CNFG_TREE && addr < CNFG_TREE + QCOM_SPMI_CHANNELS * 4) {
+        return QCOM_SPMI_PMIC_ARB(opaque)->tree[(addr - CNFG_TREE) / 4];
+    }
     qemu_log_mask(LOG_UNIMP, "%s: offset 0x%" HWADDR_PRIx "\n", __func__, addr);
     return 0;
 }
@@ -547,6 +591,12 @@ static void qcom_spmi_init(Object *obj)
 {
     QcomSpmiPmicArbState *s = QCOM_SPMI_PMIC_ARB(obj);
     SysBusDevice *sbd = SYS_BUS_DEVICE(obj);
+    unsigned channels = 0, words = 0;
+
+    while (channel_ppid(channels)) {
+        channels++;
+    }
+    build_tree(s, &words, 0, channels - 1);
 
     memory_region_init_io(&s->core, obj, &core_ops, s,
                           "qcom-spmi.core", CORE_SIZE);

@@ -54,6 +54,7 @@ struct QcomSpmiPmicArbState {
     uint8_t pmic[QCOM_SPMI_SLAVES * QCOM_SPMI_SLAVE_SIZE];
     uint32_t intr_enable[QCOM_SPMI_CHANNELS];
     uint8_t intr_status[QCOM_SPMI_CHANNELS];
+    uint32_t tree[QCOM_SPMI_CHANNELS];
 };
 
 #endif /* HW_MISC_QCOM_SPMI_PMIC_ARB_H */
