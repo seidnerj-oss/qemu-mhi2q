@@ -106,14 +106,6 @@ typedef enum {
 #endif
 
 
-#define HEXAGON_CPU_IRQ_0 0
-#define HEXAGON_CPU_IRQ_1 1
-#define HEXAGON_CPU_IRQ_2 2
-#define HEXAGON_CPU_IRQ_3 3
-#define HEXAGON_CPU_IRQ_4 4
-#define HEXAGON_CPU_IRQ_5 5
-#define HEXAGON_CPU_IRQ_6 6
-#define HEXAGON_CPU_IRQ_7 7
 
 typedef struct {
     target_ulong va;
@@ -305,6 +297,22 @@ struct ArchCPU {
     HmxState *hmx;
     HmxConfig hmx_cfg;
 };
+
+#ifndef CONFIG_USER_ONLY
+#define HEXAGON_CPU_IRQS 32
+
+/*
+ * Cores before v60 and since v81 have 32 interrupts, with the pending and the
+ * taken interrupts in a register each.  The cores between have 16 interrupts
+ * and keep both in IPENDAD.
+ */
+static inline bool hexagon_cpu_has_32_ints(const HexagonCPU *cpu)
+{
+    const HexagonVersion ver = cpu->cfg.hex_def->hex_version;
+
+    return ver < HEX_VER_V60 || ver >= HEX_VER_V81;
+}
+#endif
 
 static inline HexagonHVXContext *hex_hvx(CPUHexagonState *env)
 {

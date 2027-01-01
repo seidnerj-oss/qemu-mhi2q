@@ -673,16 +673,10 @@ static void hexagon_cpu_set_irq(void *opaque, int irq, int level)
     CPUState *cs = CPU(cpu);
     CPUHexagonState *env = cpu_env(cs);
 
-    switch (irq) {
-    case HEXAGON_CPU_IRQ_0 ... HEXAGON_CPU_IRQ_7:
-        qemu_log_mask(CPU_LOG_INT, "%s: irq %d, level %d\n",
-                      __func__, irq, level);
-        if (level) {
-            hex_raise_interrupts(env, 1 << irq, CPU_INTERRUPT_HARD);
-        }
-        break;
-    default:
-        g_assert_not_reached();
+    qemu_log_mask(CPU_LOG_INT, "%s: irq %d, level %d\n",
+                  __func__, irq, level);
+    if (level) {
+        hex_raise_interrupts(env, BIT(irq), CPU_INTERRUPT_HARD);
     }
 }
 #endif
@@ -692,7 +686,7 @@ static void hexagon_cpu_init(Object *obj)
 #ifndef CONFIG_USER_ONLY
     HexagonCPU *cpu = HEXAGON_CPU(obj);
 
-    qdev_init_gpio_in(DEVICE(cpu), hexagon_cpu_set_irq, 8);
+    qdev_init_gpio_in(DEVICE(cpu), hexagon_cpu_set_irq, HEXAGON_CPU_IRQS);
 
     for (int i = 0; i < HVX_CONTEXTS_MAX; i++) {
         object_property_add_link(obj, "hvx-context[*]",

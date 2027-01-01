@@ -1705,7 +1705,7 @@ void HELPER(ciad)(CPUHexagonState *env, uint32_t mask)
 
     BQL_LOCK_GUARD();
     cpu = env_archcpu(env);
-    if (cpu->cfg.hex_def->hex_version >= HEX_VER_V81) {
+    if (hexagon_cpu_has_32_ints(cpu)) {
         iad = hexagon_globalreg_read(cpu->globalregs, HEX_SREG_IAD,
                                      env->threadId);
         was_set = iad & mask;
@@ -1735,7 +1735,7 @@ void HELPER(siad)(CPUHexagonState *env, uint32_t mask)
     BQL_LOCK_GUARD();
     cpu = env_archcpu(env);
     if (cpu->globalregs) {
-        if (cpu->cfg.hex_def->hex_version >= HEX_VER_V81) {
+        if (hexagon_cpu_has_32_ints(cpu)) {
             iad = hexagon_globalreg_read(cpu->globalregs, HEX_SREG_IAD,
                                          env->threadId) | mask;
             hexagon_globalreg_write(cpu->globalregs, HEX_SREG_IAD, iad,
@@ -1998,7 +1998,7 @@ void HELPER(sreg_write_masked)(CPUHexagonState *env, uint32_t reg, uint32_t val)
     BQL_LOCK_GUARD();
     if (reg < HEX_SREG_GLB_START) {
         if (reg == HEX_SREG_IMASK &&
-            env_archcpu(env)->cfg.hex_def->hex_version < HEX_VER_V81) {
+            !hexagon_cpu_has_32_ints(env_archcpu(env))) {
             val = deposit32(env->t_sreg[reg], 0, 16, val);
         }
         env->t_sreg[reg] = val;
@@ -2026,6 +2026,12 @@ static inline QEMU_ALWAYS_INLINE uint32_t sreg_read(CPUHexagonState *env,
         return env->t_sreg[HEX_SREG_BADVA0];
     }
     cpu = env_archcpu(env);
+    if (reg == HEX_SREG_IPENDAD &&
+        cpu->cfg.hex_def->hex_version < HEX_VER_V60) {
+        /* On these cores the register has only the pending interrupts. */
+        return hexagon_globalreg_read(cpu->globalregs, HEX_SREG_IPEND,
+                                      env->threadId);
+    }
     if (reg == HEX_SREG_IPENDAD &&
         cpu->cfg.hex_def->hex_version >= HEX_VER_V81) {
         return (hexagon_globalreg_read(cpu->globalregs, HEX_SREG_IPEND,

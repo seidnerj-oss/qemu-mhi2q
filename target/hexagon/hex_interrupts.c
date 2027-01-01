@@ -53,18 +53,11 @@ static void set_ssr_ex_cause(CPUHexagonState *env, int ex, uint32_t cause)
     hexagon_modify_ssr(env, new, old);
 }
 
-static bool has_split_ipend_iad(const CPUHexagonState *env)
-{
-    const HexagonCPU *cpu = env_archcpu(env);
-
-    return cpu->cfg.hex_def->hex_version >= HEX_VER_V81;
-}
-
 static uint32_t get_iad(CPUHexagonState *env)
 {
     HexagonCPU *cpu = env_archcpu(env);
 
-    if (has_split_ipend_iad(env)) {
+    if (hexagon_cpu_has_32_ints(cpu)) {
         return hexagon_globalreg_read(cpu->globalregs, HEX_SREG_IAD,
                                       env->threadId);
     }
@@ -78,7 +71,7 @@ static void set_iad(CPUHexagonState *env, uint32_t iad)
 {
     HexagonCPU *cpu = env_archcpu(env);
 
-    if (has_split_ipend_iad(env)) {
+    if (hexagon_cpu_has_32_ints(cpu)) {
         hexagon_globalreg_write(cpu->globalregs, HEX_SREG_IAD, iad,
                                 env->threadId);
     } else {
@@ -111,7 +104,7 @@ static uint32_t get_ipend(CPUHexagonState *env)
 {
     HexagonCPU *cpu = env_archcpu(env);
 
-    if (has_split_ipend_iad(env)) {
+    if (hexagon_cpu_has_32_ints(cpu)) {
         return hexagon_globalreg_read(cpu->globalregs, HEX_SREG_IPEND,
                                       env->threadId);
     }
@@ -133,7 +126,7 @@ static void clear_ipend(CPUHexagonState *env, uint32_t mask)
     uint32_t ipend = get_ipend(env);
 
     ipend &= ~mask;
-    if (has_split_ipend_iad(env)) {
+    if (hexagon_cpu_has_32_ints(cpu)) {
         hexagon_globalreg_write(cpu->globalregs, HEX_SREG_IPEND, ipend,
                                 env->threadId);
     } else {
@@ -153,7 +146,7 @@ static void set_ipend(CPUHexagonState *env, uint32_t mask)
     uint32_t ipend = get_ipend(env);
 
     ipend |= mask;
-    if (has_split_ipend_iad(env)) {
+    if (hexagon_cpu_has_32_ints(cpu)) {
         hexagon_globalreg_write(cpu->globalregs, HEX_SREG_IPEND, ipend,
                                 env->threadId);
     } else {
@@ -173,7 +166,7 @@ static void set_ipend_bit(CPUHexagonState *env, int int_num, int val)
     uint32_t ipend = get_ipend(env);
 
     ipend = deposit32(ipend, int_num, 1, val);
-    if (has_split_ipend_iad(env)) {
+    if (hexagon_cpu_has_32_ints(cpu)) {
         hexagon_globalreg_write(cpu->globalregs, HEX_SREG_IPEND, ipend,
                                 env->threadId);
     } else {
