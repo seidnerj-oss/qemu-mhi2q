@@ -143,15 +143,18 @@ static void test_shared_memory(void)
     g_assert_cmphex(qtest_readl(qts, info + 4), ==, SMEM_SIZE);
     g_assert_cmphex(qtest_readl(qts, info + 8), ==, SMEM_BASE);
 
-    /* The fixed items follow each other up to the start of the heap. */
-    for (int i = 0; i < 9; i++) {
-        uint32_t offset = qtest_readl(qts, toc + i * 16 + 4);
-        uint32_t size = qtest_readl(qts, toc + i * 16 + 8);
+    /* The fixed items exist, and the heap is free after the last item. */
+    for (int i = 0; i < 512; i++) {
+        uint32_t allocated = qtest_readl(qts, toc + i * 16);
 
-        g_assert_cmpuint(qtest_readl(qts, toc + i * 16), ==, 1);
-        end = MAX(end, offset + size);
+        if (i < 9) {
+            g_assert_cmpuint(allocated, ==, 1);
+        }
+        if (allocated) {
+            end = MAX(end, qtest_readl(qts, toc + i * 16 + 4) +
+                           qtest_readl(qts, toc + i * 16 + 8));
+        }
     }
-    g_assert_cmpuint(qtest_readl(qts, toc + 9 * 16), ==, 0);
     g_assert_cmpuint(qtest_readl(qts, heap), ==, 1);
     g_assert_cmphex(qtest_readl(qts, heap + 4), ==, end);
     g_assert_cmphex(SMEM_BASE + end + qtest_readl(qts, heap + 8), ==,
@@ -159,6 +162,61 @@ static void test_shared_memory(void)
 
     /* Version 11 of the memory map, written by the boot loader */
     g_assert_cmphex(qtest_readl(qts, SMEM_BASE + 0x40 + 7 * 4) >> 16, ==, 11);
+    qtest_quit(qts);
+}
+
+/* Return the address of an item in shared memory after checking its size. */
+static uint32_t smem_item(QTestState *qts, int item, uint32_t size)
+{
+    uint32_t entry = SMEM_BASE + 0xd0 + item * 16;
+
+    g_assert_cmpuint(qtest_readl(qts, entry), ==, 1);
+    g_assert_cmphex(qtest_readl(qts, entry + 8), ==, size);
+    return SMEM_BASE + qtest_readl(qts, entry + 4);
+}
+
+/* The channel to the power management processor waits for the guest. */
+static void test_rpm_channel(void)
+{
+    g_autofree char *kernel = create_kernel();
+    g_autofree char *args = g_strdup_printf("-machine mdm9607-modem "
+                                            "-kernel %s", kernel);
+    /* state, DSR, CTS, CD, RI, head, tail, state changed, block, tail, head */
+    static const uint32_t rpm_half[11] = { 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0 };
+    QTestState *qts = qtest_init(args);
+    uint32_t table, info, fifo;
+    char name[20];
+
+    unlink(kernel);
+    table = smem_item(qts, 13, 64 * 32);
+    qtest_memread(qts, table, name, sizeof(name));
+    g_assert_cmpstr(name, ==, "rpm_requests");
+    g_assert_cmpuint(qtest_readl(qts, table + 20), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, table + 24), ==, 16 | 1 << 9);
+    g_assert_cmpuint(qtest_readl(qts, table + 28), ==, 1);
+    for (int i = 32; i < 64 * 32; i += 4) {
+        g_assert_cmphex(qtest_readl(qts, table + i), ==, 0);
+    }
+
+    /* The guest's half comes first and is closed. */
+    info = smem_item(qts, 14, 2 * sizeof(rpm_half));
+    for (int i = 0; i < ARRAY_SIZE(rpm_half); i++) {
+        g_assert_cmpuint(qtest_readl(qts, info + i * 4), ==, 0);
+        g_assert_cmpuint(qtest_readl(qts, info + sizeof(rpm_half) + i * 4),
+                         ==, rpm_half[i]);
+    }
+
+    fifo = smem_item(qts, 338, 2 * 1024);
+    for (int i = 0; i < 2 * 1024; i += 4) {
+        g_assert_cmphex(qtest_readl(qts, fifo + i), ==, 0);
+    }
+
+    /* A reset closes the channel again. */
+    qtest_writel(qts, info, 2);
+    qtest_writel(qts, info + sizeof(rpm_half), 2);
+    qtest_system_reset(qts);
+    g_assert_cmpuint(qtest_readl(qts, info), ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, info + sizeof(rpm_half)), ==, 1);
     qtest_quit(qts);
 }
 
@@ -180,6 +238,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/unmodeled-narrow", test_unmodeled_narrow);
     qtest_add_func("/mdm9607/info-registers", test_info_registers);
     qtest_add_func("/mdm9607/shared-memory", test_shared_memory);
+    qtest_add_func("/mdm9607/rpm-channel", test_rpm_channel);
     qtest_add_func("/mdm9607/no-shared-memory", test_no_shared_memory);
     qtest_start("-machine mdm9607-modem");
     ret = g_test_run();

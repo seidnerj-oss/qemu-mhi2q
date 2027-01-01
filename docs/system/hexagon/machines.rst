@@ -47,6 +47,7 @@ device address returns the last value written to it, and ``-d unimp`` lists
 the accesses. Some configuration table entries are assumptions, marked as such
 in the source. Pass the guest as an ELF image with ``-kernel``. With
 ``-kernel``, the machine also prepares the shared memory that a boot loader
-would leave behind: an empty heap with its header, and the register that holds
-its address. No other processor is modeled, so nothing answers requests that
-the guest puts there.
+would leave behind: a heap with its header, and the register that holds its
+address. The heap already has the channel to the power management processor,
+because the guest waits for it. No other processor is modeled, so nothing
+answers requests that the guest puts there.

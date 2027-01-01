@@ -12,6 +12,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
+#include "qemu/cutils.h"
 #include "qemu/error-report.h"
 #include "qemu/guest-random.h"
 #include "qemu/host-utils.h"
@@ -203,6 +204,89 @@ static const struct {
 };
 #define SMEM_HEAP_START         0x21c8
 
+/*
+ * The power management processor (RPM) is not modeled, but the guest waits
+ * until the RPM has made the channel for requests.  So create that channel in
+ * shared memory, with the RPM's half about to open.  Nobody reads the requests.
+ * See the "qcom,smd" driver of Linux for the structures.
+ */
+#define SMEM_ITEM_SMD_TABLE     13
+#define SMEM_ITEM_SMD_INFO      14
+#define SMEM_ITEM_SMD_FIFO      338
+#define SMD_EDGE_MODEM_RPM      16
+#define SMD_FLAG_PACKET         (1 << 9)
+#define SMD_STATE_OPENING       1
+#define SMD_RPM_FIFO_SIZE       1024
+
+typedef struct QEMU_PACKED SmdTableEntry {
+    char name[20];
+    uint32_t cid;
+    uint32_t flags;
+    uint32_t ref_count;
+} SmdTableEntry;
+
+/* One direction of a channel, in the layout with word-sized flags */
+typedef struct QEMU_PACKED SmdHalf {
+    uint32_t state;
+    uint32_t dsr;
+    uint32_t cts;
+    uint32_t cd;
+    uint32_t ri;
+    uint32_t head_moved;
+    uint32_t tail_moved;
+    uint32_t state_changed;
+    uint32_t block_read_intr;
+    uint32_t tail;
+    uint32_t head;
+} SmdHalf;
+
+typedef struct QEMU_PACKED SmdRpmItems {
+    SmdTableEntry table[64];
+    SmdHalf modem;
+    SmdHalf rpm;
+    uint8_t fifo[2][SMD_RPM_FIFO_SIZE];
+} SmdRpmItems;
+
+static void smem_add_item(SmemHeader *h, int item, uint32_t offset,
+                          uint32_t size)
+{
+    h->toc[item].allocated = cpu_to_le32(1);
+    h->toc[item].offset = cpu_to_le32(offset);
+    h->toc[item].size = cpu_to_le32(size);
+}
+
+/* Returns the offset of the first free byte after the channel. */
+static uint32_t mdm9607_init_rpm_channel(SmemHeader *h)
+{
+    g_autofree SmdRpmItems *smd = g_new0(SmdRpmItems, 1);
+
+    QEMU_BUILD_BUG_ON(sizeof(smd->table) != 0x800);
+    QEMU_BUILD_BUG_ON(sizeof(SmdHalf) != 44);
+
+    pstrcpy(smd->table[0].name, sizeof(smd->table[0].name), "rpm_requests");
+    smd->table[0].flags = cpu_to_le32(SMD_EDGE_MODEM_RPM | SMD_FLAG_PACKET);
+    smd->table[0].ref_count = cpu_to_le32(1);
+
+    smd->rpm.state = cpu_to_le32(SMD_STATE_OPENING);
+    smd->rpm.dsr = cpu_to_le32(1);
+    smd->rpm.cts = cpu_to_le32(1);
+    smd->rpm.cd = cpu_to_le32(1);
+    smd->rpm.state_changed = cpu_to_le32(1);
+
+    smem_add_item(h, SMEM_ITEM_SMD_TABLE,
+                  SMEM_HEAP_START + offsetof(SmdRpmItems, table),
+                  sizeof(smd->table));
+    smem_add_item(h, SMEM_ITEM_SMD_INFO,
+                  SMEM_HEAP_START + offsetof(SmdRpmItems, modem),
+                  sizeof(smd->modem) + sizeof(smd->rpm));
+    smem_add_item(h, SMEM_ITEM_SMD_FIFO,
+                  SMEM_HEAP_START + offsetof(SmdRpmItems, fifo),
+                  sizeof(smd->fifo));
+    rom_add_blob_fixed("mdm9607.smd-rpm", smd, sizeof(*smd),
+                       SMEM_BASE + SMEM_HEAP_START);
+    return SMEM_HEAP_START + sizeof(*smd);
+}
+
 static void mdm9607_init_smem(Mdm9607MachineState *mms)
 {
     g_autofree SmemHeader *h = g_new0(SmemHeader, 1);
@@ -211,21 +295,19 @@ static void mdm9607_init_smem(Mdm9607MachineState *mms)
         cpu_to_le32(SMEM_SIZE),
         cpu_to_le32(SMEM_BASE),
     };
+    uint32_t free_offset;
 
     QEMU_BUILD_BUG_ON(sizeof(SmemHeader) != 0x20d0);
 
     h->version[SMEM_VERSION_SBL] = cpu_to_le32(SMEM_GLOBAL_HEAP_V11);
     h->initialized = cpu_to_le32(1);
-    h->free_offset = cpu_to_le32(SMEM_HEAP_START);
-    h->available = cpu_to_le32(SMEM_SIZE - SMEM_INFO_PAGE_SIZE -
-                               SMEM_HEAP_START);
     for (int i = 0; i < ARRAY_SIZE(smem_fixed_items); i++) {
-        SmemTocEntry *e = &h->toc[smem_fixed_items[i].item];
-
-        e->allocated = cpu_to_le32(1);
-        e->offset = cpu_to_le32(smem_fixed_items[i].offset);
-        e->size = cpu_to_le32(smem_fixed_items[i].size);
+        smem_add_item(h, smem_fixed_items[i].item, smem_fixed_items[i].offset,
+                      smem_fixed_items[i].size);
     }
+    free_offset = mdm9607_init_rpm_channel(h);
+    h->free_offset = cpu_to_le32(free_offset);
+    h->available = cpu_to_le32(SMEM_SIZE - SMEM_INFO_PAGE_SIZE - free_offset);
 
     rom_add_blob_fixed("mdm9607.smem", h, sizeof(*h), SMEM_BASE);
     rom_add_blob_fixed("mdm9607.smem-info", info, sizeof(info),
