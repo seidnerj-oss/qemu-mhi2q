@@ -1,0 +1,43 @@
+MDM9x07 application processor (``mdm9607-linux``)
+=================================================
+
+``mdm9607-linux`` models the application processor of the MDM9x07 modem family:
+one Cortex-A7 with 256 MiB of RAM that runs Linux. The modem DSP of the same chip
+is the ``mdm9607-modem`` machine of ``qemu-system-hexagon``; the two are not
+connected.
+
+These devices are modeled:
+
+- the interrupt controller, the CPU's timer and the first frame of the
+  memory-mapped timer
+- two serial ports (UARTDM 1.4); the first ``-serial`` option is the port at
+  ``0x78b0000``, the second the one at ``0x78af000``
+- the shared memory with the channel to the power management processor, which
+  acknowledges requests for regulators, clocks and bus bandwidth but changes
+  nothing
+- the bus to the power management chip, a PM8019 that mostly stores what is
+  written to it
+- the clock controller, as far as Linux waits for it: clocks report whether they
+  are on, and a PLL locks at once
+- a stand-in for the secure world that answers secure calls
+
+Every other device address returns the last value written to it, and
+``-d unimp`` lists the accesses. There is no flash chip, USB, SD card or modem.
+
+Pass the kernel, its device tree and a RAM disk::
+
+  $ qemu-system-arm -M mdm9607-linux -display none \
+      -serial null -serial stdio \
+      -kernel zImage -dtb board.dtb -initrd rootfs.img \
+      -append "console=ttyHSL1,115200"
+
+Some modules have a second shared region in the last megabyte of RAM, which
+their boot loaders fill. Linux on them reads there what each serial port is for.
+The machine prepares this region and gives both ports to the console.
+
+These values are assumptions, because no public document gives them:
+
+- the version of the CPU's power controller, 3.0, and the size of its sequence
+  memory, 32 words; Linux stops if it does not know the version or finds no
+  memory
+- the use of both serial ports for the console

@@ -93,6 +93,7 @@ Board-specific documentation
    arm/imx25-pdk
    arm/mcimx6ul-evk
    arm/mcimx7d-sabre
+   arm/mdm9607
    arm/imx8m
    arm/orangepi
    arm/raspi

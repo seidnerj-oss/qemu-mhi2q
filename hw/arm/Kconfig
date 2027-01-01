@@ -826,6 +826,17 @@ config MHI2Q
     select APQ8064
     select GLBRIDGE
 
+config MDM9607_LINUX
+    bool
+    default y
+    depends on TCG && ARM
+    select ARM_GIC
+    select HEX_QTIMER
+    select MSM_UART_DM
+    select QCOM_SCM
+    select QCOM_SMEM
+    select QCOM_SPMI_PMIC_ARB
+
 config AXIADO_SOC
     bool
     select ARM_GIC

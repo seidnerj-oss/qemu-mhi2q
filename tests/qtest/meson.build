@@ -275,6 +275,7 @@ qtests_arm = \
   (config_all_devices.has_key('CONFIG_MICROBIT') ? ['microbit-test'] : []) + \
   (config_all_devices.has_key('CONFIG_MHI2_HARMAN') ? ['mhi2-harman-test'] : []) + \
   (config_all_devices.has_key('CONFIG_MHI2_AU491') ? ['mhi2-au491-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_MDM9607_LINUX') ? ['mdm9607-linux-test'] : []) + \
   (config_all_devices.has_key('CONFIG_MHI2Q') ? ['mhi2q-test', 'glbridge-test', 'mhi2-rcc-test'] : []) + \
   (config_all_devices.has_key('CONFIG_PIONEER_GEMINI') ? ['pioneer-gemini-test'] : []) + \
   (config_all_devices.has_key('CONFIG_STM32L4X5_SOC') ? qtests_stm32l4x5 : []) + \
