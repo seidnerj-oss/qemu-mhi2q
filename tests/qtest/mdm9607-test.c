@@ -289,6 +289,73 @@ static void test_rpm_channel(void)
     qtest_quit(qts);
 }
 
+#define NAND_PAGE       (4096 + 256)
+#define NAND_BLOCK      (64 * NAND_PAGE)
+
+/* Write a block that holds a partition table of this age with one partition. */
+static void write_partition_block(uint8_t *image, unsigned block, uint32_t age)
+{
+    uint8_t *p = image + block * NAND_BLOCK;
+    const uint32_t head[] = { 0xfe569fac, 0xcd7f127a, 4, age };
+    const uint32_t table[] = { 0x55ee73aa, 0xe35ebddb, 4, 1 };
+
+    for (int i = 0; i < 4; i++) {
+        stl_le_p(p + i * 4, head[i]);
+        stl_le_p(p + NAND_PAGE + i * 4, table[i]);
+    }
+    p += NAND_PAGE;
+    memcpy(p + 16, "0:TEST", 7);
+    stl_le_p(p + 32, block);
+    /*
+     * The bytes on both sides of the bad block byte, and the first one of the
+     * next codeword.
+     */
+    p[371] = 0x71;
+    p[372] = 0xff;
+    p[373] = 0x72;
+    p[532] = 0x73;
+}
+
+/* The boot loader copies the newest partition table from the flash. */
+static void test_partitions(void)
+{
+    const uint32_t size = 16 + 48 * 28;
+    g_autofree char *kernel = create_kernel(nop, ARRAY_SIZE(nop));
+    g_autofree uint8_t *flash = g_malloc(4 * NAND_BLOCK);
+    g_autofree char *path = NULL;
+    g_autofree char *args = NULL;
+    QTestState *qts;
+    uint32_t item;
+    int fd;
+
+    memset(flash, 0xff, 4 * NAND_BLOCK);
+    write_partition_block(flash, 1, 6);
+    write_partition_block(flash, 2, 7);
+    write_partition_block(flash, 3, 5);
+    fd = g_file_open_tmp("mdm9607-XXXXXX.bin", &path, NULL);
+    g_assert_cmpint(write(fd, flash, 4 * NAND_BLOCK), ==, 4 * NAND_BLOCK);
+    close(fd);
+
+    args = g_strdup_printf("-machine mdm9607-modem -kernel %s "
+                           "-drive if=mtd,format=raw,file=%s", kernel, path);
+    qts = qtest_init(args);
+    unlink(kernel);
+    unlink(path);
+    item = smem_item(qts, 9, size);
+    g_assert_cmphex(qtest_readl(qts, item), ==, 0x55ee73aa);
+    g_assert_cmpuint(qtest_readl(qts, item + 32), ==, 2);
+    g_assert_cmphex(qtest_readb(qts, item + 371), ==, 0x71);
+    g_assert_cmphex(qtest_readb(qts, item + 372), ==, 0x72);
+    g_assert_cmphex(qtest_readb(qts, item + 516), ==, 0x73);
+    /* The heap goes on after it. */
+    g_assert_cmphex(SMEM_BASE + qtest_readl(qts, SMEM_BASE + 0xc4), ==,
+                    item + size);
+    qtest_quit(qts);
+
+    /* Without a flash there is no table. */
+    g_assert_cmpuint(readl(SMEM_BASE + 0xd0 + 9 * 16), ==, 0);
+}
+
 /* One half of the channel, from the start of the item */
 enum { SMD_STATE = 0, SMD_HEAD_MOVED = 20, SMD_TAIL_MOVED = 24,
        SMD_STATE_CHANGED = 28, SMD_TAIL = 36, SMD_HEAD = 40 };
@@ -540,6 +607,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/power-sequencer", test_power_sequencer);
     qtest_add_func("/mdm9607/info-registers", test_info_registers);
     qtest_add_func("/mdm9607/shared-memory", test_shared_memory);
+    qtest_add_func("/mdm9607/partitions", test_partitions);
     qtest_add_func("/mdm9607/rpm-channel", test_rpm_channel);
     qtest_add_func("/mdm9607/rpm-requests", test_rpm_requests);
     qtest_add_func("/mdm9607/interrupt", test_interrupt);

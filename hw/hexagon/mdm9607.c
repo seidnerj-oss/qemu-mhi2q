@@ -21,6 +21,7 @@
 #include "qapi/error.h"
 #include "cpu.h"
 #include "elf.h"
+#include "hw/block/qcom_qpic_nand.h"
 #include "hw/core/boards.h"
 #include "hw/core/irq.h"
 #include "hw/core/loader.h"
@@ -29,6 +30,7 @@
 #include "hw/hexagon/hexagon.h"
 #include "hw/misc/qcom-spmi-pmic-arb.h"
 #include "system/address-spaces.h"
+#include "system/blockdev.h"
 #include "system/reset.h"
 
 #include "machine_cfg_v55_mdm9607.h.inc"
@@ -49,6 +51,7 @@ struct Mdm9607MachineState {
     qemu_irq rpm_irq;
     MemoryRegion stub;
     GHashTable *stub_words;
+    QcomQpicNandState *nand;
 };
 
 /* Random number generator */
@@ -94,6 +97,21 @@ static const MemoryRegionOps prng_ops = {
 #define SPMI_CNFG_BASE          0x0200a000
 #define SPMI_L2VIC_IRQ          75
 #define SPMI_EE_MODEM           2
+
+/* NAND flash: the controller and its DMA engine */
+#define NAND_BASE               0x079b0000
+#define NAND_BAM_BASE           0x07984000
+#define NAND_BAM_PIPES          7
+#define NAND_BAM_EE_MODEM       1
+#define NAND_BAM_FIRST_PIPE     3 /* of the modem */
+#define NAND_BAM_L2VIC_IRQ      77
+/* Execution environments in bits 11:8, and command descriptors */
+#define NAND_BAM_REVISION       (BIT(23) | 4 << 8 | 0x25)
+/* An ordinary ONFI chip.  Guests read its geometry from it. */
+#define NAND_CHIP_ID            0x2690ac2c
+#define NAND_PAGE_SIZE          4096
+#define NAND_SPARE_SIZE         256
+#define NAND_PAGES_PER_BLOCK    64
 
 /* Catch-all for devices that are not modeled */
 typedef struct StubWord {
@@ -590,6 +608,68 @@ static uint32_t mdm9607_init_rpm_channel(SmemHeader *h)
     return SMEM_HEAP_START + sizeof(*smd);
 }
 
+/*
+ * The flash partitions.  The boot loader keeps them in a block of the flash
+ * whose first page names it, with the newest one having the highest age, and
+ * copies the table on the second page to shared memory.  See the "qcomsmem"
+ * partition parser of Linux for the table.
+ */
+#define SMEM_ITEM_PARTITIONS    9
+#define PARTITION_BLOCKS        64  /* to search */
+#define PARTITION_BLOCK_MAGIC1  0xfe569fac
+#define PARTITION_BLOCK_MAGIC2  0xcd7f127a
+#define PARTITION_TABLE_MAGIC1  0x55ee73aa
+#define PARTITION_TABLE_MAGIC2  0xe35ebddb
+
+typedef struct QEMU_PACKED PartitionTable {
+    uint32_t magic1;
+    uint32_t magic2;
+    uint32_t version;
+    uint32_t count;             /* in the block's first page: the age */
+    struct QEMU_PACKED {
+        char name[16];
+        uint32_t offset;        /* in blocks, like the length */
+        uint32_t length;
+        uint8_t attributes[4];
+    } entry[48];
+} PartitionTable;
+
+/* Returns the offset of the first free byte after the table, if any. */
+static uint32_t mdm9607_init_partitions(Mdm9607MachineState *mms,
+                                        SmemHeader *h, uint32_t offset)
+{
+    PartitionTable t, newest;
+    uint32_t age = 0;
+    bool found = false;
+
+    for (uint32_t i = 0; i < PARTITION_BLOCKS; i++) {
+        uint32_t page = i * NAND_PAGES_PER_BLOCK, this_age;
+
+        if (!qcom_qpic_nand_read_page(mms->nand, page, &t, sizeof(t)) ||
+            le32_to_cpu(t.magic1) != PARTITION_BLOCK_MAGIC1 ||
+            le32_to_cpu(t.magic2) != PARTITION_BLOCK_MAGIC2) {
+            continue;
+        }
+        this_age = le32_to_cpu(t.count);
+        if ((found && this_age <= age) ||
+            !qcom_qpic_nand_read_page(mms->nand, page + 1, &t, sizeof(t)) ||
+            le32_to_cpu(t.magic1) != PARTITION_TABLE_MAGIC1 ||
+            le32_to_cpu(t.magic2) != PARTITION_TABLE_MAGIC2) {
+            continue;
+        }
+        newest = t;
+        age = this_age;
+        found = true;
+    }
+    if (!found) {
+        return offset;
+    }
+    smem_add_item(h, SMEM_ITEM_PARTITIONS, offset, sizeof(newest));
+    rom_add_blob_fixed("mdm9607.partitions", &newest, sizeof(newest),
+                       SMEM_BASE + offset);
+    return offset + sizeof(newest);
+}
+
 static void mdm9607_init_smem(Mdm9607MachineState *mms)
 {
     g_autofree SmemHeader *h = g_new0(SmemHeader, 1);
@@ -609,6 +689,7 @@ static void mdm9607_init_smem(Mdm9607MachineState *mms)
                       smem_fixed_items[i].size);
     }
     free_offset = mdm9607_init_rpm_channel(h);
+    free_offset = mdm9607_init_partitions(mms, h, free_offset);
     h->free_offset = cpu_to_le32(free_offset);
     h->available = cpu_to_le32(SMEM_SIZE - SMEM_INFO_PAGE_SIZE - free_offset);
 
@@ -634,6 +715,40 @@ static uint32_t mdm9607_load_image(MachineState *ms)
         exit(EXIT_FAILURE);
     }
     return entry;
+}
+
+static void mdm9607_init_nand(Mdm9607MachineState *mms)
+{
+    HexagonCommonMachineState *hms = HEXAGON_COMMON_MACHINE(mms);
+    DriveInfo *dinfo = drive_get(IF_MTD, 0, 0);
+    DeviceState *bam = qdev_new(TYPE_QCOM_BAM);
+    DeviceState *nand = qdev_new(TYPE_QCOM_QPIC_NAND);
+
+    qdev_prop_set_uint32(bam, "num-pipes", NAND_BAM_PIPES);
+    qdev_prop_set_bit(bam, "layout-v1-7", true);
+    qdev_prop_set_bit(bam, "enabled", true);
+    qdev_prop_set_uint32(bam, "revision", NAND_BAM_REVISION);
+    qdev_prop_set_uint8(bam, "ee", NAND_BAM_EE_MODEM);
+    object_property_set_link(OBJECT(bam), "memory", OBJECT(get_system_memory()),
+                             &error_fatal);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(bam), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(bam), 0, NAND_BAM_BASE);
+    sysbus_connect_irq(SYS_BUS_DEVICE(bam), 0,
+                       qdev_get_gpio_in(hms->l2vic, NAND_BAM_L2VIC_IRQ));
+
+    object_property_set_link(OBJECT(nand), "bam", OBJECT(bam), &error_fatal);
+    qdev_prop_set_uint8(nand, "first-pipe", NAND_BAM_FIRST_PIPE);
+    qdev_prop_set_uint32(nand, "chip-id", NAND_CHIP_ID);
+    qdev_prop_set_uint32(nand, "page-size", NAND_PAGE_SIZE);
+    qdev_prop_set_uint32(nand, "spare-size", NAND_SPARE_SIZE);
+    qdev_prop_set_uint32(nand, "pages-per-block", NAND_PAGES_PER_BLOCK);
+    if (dinfo) {
+        qdev_prop_set_drive_err(nand, "drive", blk_by_legacy_dinfo(dinfo),
+                                &error_fatal);
+    }
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(nand), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(nand), 0, NAND_BASE);
+    mms->nand = QCOM_QPIC_NAND(nand);
 }
 
 static void mdm9607_init(MachineState *ms)
@@ -679,6 +794,7 @@ static void mdm9607_init(MachineState *ms)
     sysbus_mmio_map(spmi, 3, SPMI_INTR_BASE);
     sysbus_mmio_map(spmi, 4, SPMI_CNFG_BASE);
     sysbus_connect_irq(spmi, 0, qdev_get_gpio_in(hms->l2vic, SPMI_L2VIC_IRQ));
+    mdm9607_init_nand(mms);
 
     for (int i = 0; i < MDM9607_THREADS; i++) {
         cpus[i] = HEXAGON_CPU(object_new(ms->cpu_type));

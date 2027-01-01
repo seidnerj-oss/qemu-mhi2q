@@ -111,3 +111,8 @@ swim_iwmctrl_read(int reg, const char *name, unsigned size, uint64_t value) "reg
 swim_iwmctrl_write(int reg, const char *name, unsigned size, uint64_t value) "reg=%d [%s] size=%u value=0x%"PRIx64
 swim_switch_to_ism(void) "switch from IWM to ISM mode"
 swim_switch_to_iwm(void) "switch from ISM to IWM mode"
+
+# qcom_qpic_nand.c
+qcom_qpic_nand_reg_read(uint64_t addr, uint32_t value) "0x%03" PRIx64 " value 0x%08x"
+qcom_qpic_nand_reg_write(uint64_t addr, uint32_t value) "0x%03" PRIx64 " value 0x%08x"
+qcom_qpic_nand_exec(uint32_t op, uint32_t page, uint32_t column, uint32_t codeword) "op 0x%x page %u column %u codeword %u"

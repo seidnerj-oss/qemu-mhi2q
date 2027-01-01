@@ -42,18 +42,31 @@ The modem DSP machine (``mdm9607-modem``)
 
 ``mdm9607-modem`` models the Hexagon v55 modem DSP of the MDM9x07 family, with
 three hardware threads. Only the interrupt controller, the timer, the tightly
-coupled memory, the random number generator and the bus to the power management
-chip are modeled. That chip is a PM8019 whose voltage converters measure fixed
-voltages; its other parts only store what is written to them. Every other device address returns the last
-value written to it, except that PLLs report that they have locked and clock
-generators finish their updates, and ``-d unimp`` lists the accesses. Pass the
-guest as an ELF image with ``-kernel``. With ``-kernel``, the machine also
+coupled memory, the random number generator, the NAND flash and the bus to the
+power management chip are modeled. That chip is a PM8019 whose voltage
+converters measure fixed voltages; its other parts only store what is written to
+them. Every other device address returns the last value written to it, except
+that PLLs report that they have locked and clock generators finish their
+updates, and ``-d unimp`` lists the accesses. Pass the guest as an ELF image
+with ``-kernel``. With ``-kernel``, the machine also
 prepares the shared memory that a boot loader would leave behind: a heap with
 its header, and the register that holds its address. The heap already has the
 channel to the power management processor, because the guest waits for it.
 Requests for regulators, clocks and bus bandwidth are acknowledged there but
 change nothing; ``-d unimp`` lists the requests that get no answer. No other
 processor is modeled.
+
+The NAND flash is a drive::
+
+  $ qemu-system-hexagon -M mdm9607-modem -kernel modem.elf \
+      -drive if=mtd,format=raw,file=nand.bin
+
+The image holds the chip as it is, page after page with the spare bytes: 4096
+plus 256 bytes for a page, and 64 pages for a block. Its size gives the number
+of blocks, and an erased chip is all 0xff. Parity bytes are written as zeros and
+never checked. If one of the first 64 blocks holds a partition table, the
+machine copies the newest one to shared memory, like the boot loader. Without a
+drive there is no flash chip.
 
 These values are assumptions, because no public document gives them. Guests
 only check them against a limit or a list of values that they know:
@@ -63,6 +76,9 @@ only check them against a limit or a list of values that they know:
   (``machine_cfg_v55_mdm9607.h.inc``)
 - the setting of the modem's bus clock at start: the undivided 19.2 MHz crystal
 - the size of the sequence memory of the DSP's power sequencer: 32 words
+- the revision of the flash controller's DMA engine, with four execution
+  environments and seven pipes
+- the ID of the flash chip
 
 Two more are ordinary values that guests can see:
 

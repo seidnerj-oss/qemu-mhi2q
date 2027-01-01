@@ -35,3 +35,7 @@ config SWIM
 
 config SUNPLUS_SPINAND
     bool
+
+config QCOM_QPIC_NAND
+    bool
+    select QCOM_BAM
