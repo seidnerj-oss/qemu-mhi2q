@@ -11,6 +11,7 @@ config HEX_MDM9607
     bool
     default y
     depends on HEX_DSP
+    select QCOM_SPMI_PMIC_ARB
 
 config HEX_BOARD
     bool

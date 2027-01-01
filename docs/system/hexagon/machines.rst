@@ -42,7 +42,9 @@ The modem DSP machine (``mdm9607-modem``)
 
 ``mdm9607-modem`` models the Hexagon v55 modem DSP of the MDM9x07 family,
 with three hardware threads. Only the interrupt controller, the timer, the
-tightly coupled memory and the random number generator are modeled. Every other
+tightly coupled memory, the random number generator and the bus to the power
+management chip are modeled. That chip is a PM8019 that stores what is written
+to its registers but does nothing else. Every other
 device address returns the last value written to it, and ``-d unimp`` lists
 the accesses. Some configuration table entries are assumptions, marked as such
 in the source. Pass the guest as an ELF image with ``-kernel``. With

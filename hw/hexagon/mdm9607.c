@@ -26,6 +26,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/hexagon/hex-subsys.h"
 #include "hw/hexagon/hexagon.h"
+#include "hw/misc/qcom-spmi-pmic-arb.h"
 #include "system/address-spaces.h"
 #include "system/reset.h"
 
@@ -80,6 +81,11 @@ static const MemoryRegionOps prng_ops = {
     .impl.min_access_size = 4,
     .impl.max_access_size = 4,
 };
+
+/* PMIC bus controller */
+#define SPMI_CORE_BASE          0x0200f000
+#define SPMI_CHNLS_BASE         0x02400000
+#define SPMI_OBSRVR_BASE        0x02c00000
 
 /* Catch-all for devices that are not modeled */
 typedef struct StubWord {
@@ -339,6 +345,7 @@ static void mdm9607_init(MachineState *ms)
     HexagonCommonMachineState *hms = HEXAGON_COMMON_MACHINE(ms);
     const struct hexagon_machine_config *cfg = &v55_mdm9607;
     HexagonCPU *cpus[MDM9607_THREADS];
+    SysBusDevice *spmi;
 
     /*
      * The exact revision of this core is not documented; guests that check it
@@ -360,6 +367,12 @@ static void mdm9607_init(MachineState *ms)
     memory_region_init_io(&mms->prng, OBJECT(ms), &prng_ops, mms,
                           "mdm9607.prng", PRNG_SIZE);
     memory_region_add_subregion(get_system_memory(), PRNG_BASE, &mms->prng);
+
+    spmi = SYS_BUS_DEVICE(qdev_new(TYPE_QCOM_SPMI_PMIC_ARB));
+    sysbus_realize_and_unref(spmi, &error_fatal);
+    sysbus_mmio_map(spmi, 0, SPMI_CORE_BASE);
+    sysbus_mmio_map(spmi, 1, SPMI_CHNLS_BASE);
+    sysbus_mmio_map(spmi, 2, SPMI_OBSRVR_BASE);
 
     for (int i = 0; i < MDM9607_THREADS; i++) {
         cpus[i] = HEXAGON_CPU(object_new(ms->cpu_type));
