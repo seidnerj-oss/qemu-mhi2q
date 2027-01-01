@@ -22,6 +22,10 @@
 #define SWITCH          0x0418009c
 #define CLK_BRANCH_FIRST 0x0418107c
 #define CLK_BRANCH_LAST 0x04181088
+#define RADIO_FLAGS     0x0430ffc0
+#define RADIO_REQUEST   0x0430ffc4
+#define RADIO_ACK       0x0430ffc8
+#define RADIO_SIGNAL    0x0431fc08
 #define SAW2_ID         0x04130004
 #define SAW2_SEQ        0x04130400
 #define SMEM_BASE       0x87d00000
@@ -541,6 +545,52 @@ static void test_rpm_requests(void)
  * The guest takes interrupts from the L2VIC on CPU interrupt 31.  It counts
  * them at INT_COUNT and stores the last VID behind that.
  */
+/* The registers of interrupt lines 0 to 31 */
+#define L2VIC_TYPE0     0x04110280
+#define L2VIC_PENDING0  0x04110500
+#define RADIO_LINE      (1 << 27)
+
+static void radio_check(QTestState *qts, uint32_t flags, uint32_t ack,
+                        bool line)
+{
+    qtest_clock_step(qts, 1000 * 1000);
+    g_assert_cmphex(qtest_readl(qts, RADIO_FLAGS), ==, flags);
+    g_assert_cmphex(qtest_readl(qts, RADIO_ACK), ==, ack);
+    g_assert_cmphex(qtest_readl(qts, L2VIC_PENDING0) & RADIO_LINE, ==,
+                    line ? RADIO_LINE : 0);
+}
+
+/* The radio control processor starts and acknowledges what it is asked for. */
+static void test_radio_processor(void)
+{
+    QTestState *qts = qtest_init("-machine mdm9607-modem");
+
+    qtest_writel(qts, L2VIC_TYPE0, 0xffffffff);
+    /* No program yet */
+    qtest_writel(qts, RADIO_FLAGS, 0);
+    qtest_writel(qts, RADIO_REQUEST, 8);
+    qtest_writel(qts, RADIO_SIGNAL, 1);
+    radio_check(qts, 0, 0, false);
+    /* It takes a moment to start, and then sees the request made meanwhile. */
+    qtest_writel(qts, RADIO_FLAGS, 1);
+    g_assert_cmphex(qtest_readl(qts, RADIO_FLAGS), ==, 1);
+    radio_check(qts, 3, 8, true);
+    qtest_quit(qts);
+
+    qts = qtest_init("-machine mdm9607-modem");
+    qtest_writel(qts, RADIO_FLAGS, 1);
+    radio_check(qts, 3, 0, false);
+    qtest_writel(qts, L2VIC_TYPE0, 0xffffffff);
+    /* Only the signal makes it look at the request, and only its bit 0. */
+    qtest_writel(qts, RADIO_REQUEST, 9);
+    radio_check(qts, 3, 0, false);
+    qtest_writel(qts, RADIO_SIGNAL, 2);
+    radio_check(qts, 3, 0, false);
+    qtest_writel(qts, RADIO_SIGNAL, 1);
+    radio_check(qts, 3, 9, true);
+    qtest_quit(qts);
+}
+
 #define INT_COUNT       (DDR_BASE + 0x200)
 #define INT_VID         (DDR_BASE + 0x204)
 #define INT_MASK        (DDR_BASE + 0x208)
@@ -631,6 +681,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/rcg", test_rcg);
     qtest_add_func("/mdm9607/switch", test_switch);
     qtest_add_func("/mdm9607/clk-branch", test_clk_branch);
+    qtest_add_func("/mdm9607/radio-processor", test_radio_processor);
     qtest_add_func("/mdm9607/power-sequencer", test_power_sequencer);
     qtest_add_func("/mdm9607/info-registers", test_info_registers);
     qtest_add_func("/mdm9607/shared-memory", test_shared_memory);

@@ -56,6 +56,12 @@ it. Requests for regulators, clocks and bus bandwidth are acknowledged there but
 change nothing; ``-d unimp`` lists the requests that get no answer. No other
 processor is modeled.
 
+The modem has a small processor of its own that controls the radio. Guests load
+its program and wait until it runs. The machine does not emulate this processor
+and does not run that program. It only answers as the program would: that it has
+started, and that it has turned on or off what the guest asked for. No radio
+command is carried out, and nothing reaches a radio chip.
+
 The NAND flash is a drive::
 
   $ qemu-system-hexagon -M mdm9607-modem -kernel modem.elf \

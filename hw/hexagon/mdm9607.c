@@ -32,6 +32,7 @@
 #include "hw/misc/qcom-spmi-pmic-arb.h"
 #include "system/address-spaces.h"
 #include "system/blockdev.h"
+#include "qemu/timer.h"
 #include "system/reset.h"
 
 #include "machine_cfg_v55_mdm9607.h.inc"
@@ -52,6 +53,8 @@ struct Mdm9607MachineState {
     qemu_irq rpm_irq;
     MemoryRegion stub;
     GHashTable *stub_words;
+    qemu_irq radio_irq;
+    QEMUTimer *radio_timer;
     QcomQpicNandState *nand;
 };
 
@@ -258,6 +261,37 @@ static void stub_log(const char *dir, hwaddr addr, uint32_t val, uint32_t count)
     }
 }
 
+/*
+ * The radio control processor: a small Arm core for which the modem loads a
+ * program.  The two share a mailbox in the memory of that program and signal
+ * each other through RADIO_SIGNAL.  The processor is not emulated.  It reports
+ * that it has started and acknowledges what the modem turns on, but it runs no
+ * radio commands.
+ */
+#define RADIO_FLAGS             0x0430ffc0
+#define RADIO_FLAG_LOADED       BIT(0)
+#define RADIO_FLAG_READY        BIT(1)
+#define RADIO_REQUEST           0x0430ffc4
+#define RADIO_ACK               0x0430ffc8
+#define RADIO_SIGNAL            0x0431fc08
+#define RADIO_SIGNAL_MAILBOX    BIT(0)
+#define RADIO_L2VIC_IRQ         27
+#define RADIO_DELAY_NS          (100 * SCALE_US)
+
+static void radio_run(void *opaque)
+{
+    Mdm9607MachineState *mms = opaque;
+    StubWord *flags = stub_word(mms, RADIO_FLAGS);
+
+    if (flags->val & RADIO_FLAG_LOADED) {
+        flags->val |= RADIO_FLAG_READY;
+        stub_word(mms, RADIO_ACK)->val = stub_word(mms, RADIO_REQUEST)->val;
+        qemu_log_mask(LOG_UNIMP, "mdm9607: radio processor: on 0x%" PRIx32
+                      "\n", stub_word(mms, RADIO_ACK)->val);
+        qemu_irq_pulse(mms->radio_irq);
+    }
+}
+
 static uint64_t stub_read(void *opaque, hwaddr addr, unsigned size)
 {
     StubWord *w = stub_word(opaque, QEMU_ALIGN_DOWN(addr, 4));
@@ -269,6 +303,7 @@ static uint64_t stub_read(void *opaque, hwaddr addr, unsigned size)
 
 static void stub_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
+    Mdm9607MachineState *mms = opaque;
     uint32_t reg = QEMU_ALIGN_DOWN(addr, 4);
     StubWord *w = stub_word(opaque, reg);
 
@@ -292,6 +327,11 @@ static void stub_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     if (reg == SWITCH_REG) {
         w->val = deposit32(w->val, SWITCH_IS_ON_SHIFT, 1,
                            !!(w->val & SWITCH_ON));
+    }
+    if (reg == RADIO_FLAGS ||
+        (reg == RADIO_SIGNAL && (val & RADIO_SIGNAL_MAILBOX))) {
+        timer_mod(mms->radio_timer,
+                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + RADIO_DELAY_NS);
     }
     if (bsearch(&reg, stub_rcgs, ARRAY_SIZE(stub_rcgs), sizeof(reg),
                 compare_addr)) {
@@ -836,6 +876,8 @@ static void mdm9607_init(MachineState *ms)
                                 &mms->tcm);
 
     mms->stub_words = g_hash_table_new_full(NULL, NULL, NULL, g_free);
+    mms->radio_irq = qdev_get_gpio_in(hms->l2vic, RADIO_L2VIC_IRQ);
+    mms->radio_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, radio_run, mms);
     memory_region_init_io(&mms->stub, OBJECT(ms), &stub_ops, mms,
                           "mdm9607.stub", 4 * GiB);
     memory_region_add_subregion_overlap(get_system_memory(), 0, &mms->stub,
