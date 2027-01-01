@@ -17,6 +17,8 @@
 #define CHIP_VERSION    0x0194d000
 #define UNMODELED       0x01900000
 #define PLL_MODE        0x04080200
+#define OLD_PLL_MODE    0x04181020
+#define BUS_CLOCK_CFG   0x0418110c
 #define SMEM_BASE       0x87d00000
 #define SMEM_SIZE       0x00100000
 #define SMEM_INFO_REG   0x0193d000
@@ -94,12 +96,27 @@ static void test_pll(void)
     g_assert_cmphex(readl(PLL_MODE), ==, 1u << 31 | 7);
     writel(PLL_MODE, 1u << 31);
     g_assert_cmphex(readl(PLL_MODE), ==, 0);
+
+    /* An older PLL, off at the start, has a status register. */
+    g_assert_cmphex(readl(OLD_PLL_MODE + 0x1c), ==, 0);
+    writel(OLD_PLL_MODE, 1 << 1);
+    g_assert_cmphex(readl(OLD_PLL_MODE + 0x1c), ==, 0);
+    writel(OLD_PLL_MODE, 3 << 1);
+    g_assert_cmphex(readl(OLD_PLL_MODE), ==, 3 << 1);
+    g_assert_cmphex(readl(OLD_PLL_MODE + 0x1c), ==, 1 << 16);
+    writel(OLD_PLL_MODE, 0);
+    g_assert_cmphex(readl(OLD_PLL_MODE + 0x1c), ==, 0);
 }
 
 /* Clock generators take a new configuration at once. */
 static void test_rcg(void)
 {
-    static const uint32_t cmd[] = { 0x0180100c, 0x0180200c, 0x04080028, 0x04181214 };
+    static const uint32_t cmd[] = {
+        0x0180100c, 0x0180200c, 0x04080028, 0x04181214,
+    };
+
+    /* Guests look at how the boot stage has set the modem's bus clock. */
+    g_assert_cmphex(readl(BUS_CLOCK_CFG), ==, 1);
 
     for (int i = 0; i < ARRAY_SIZE(cmd); i++) {
         writel(cmd[i] + 4, 0x101);

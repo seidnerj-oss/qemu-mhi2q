@@ -109,6 +109,12 @@ static const struct {
      * turning it on, so whoever starts the DSP must have done that.
      */
     { 0x04080200, 0x80000007 },
+    /*
+     * The bus clock of the modem's registers: the 19.2 MHz crystal, undivided.
+     * This is an assumption.  Guests accept this setting and two faster ones,
+     * and then set the clock themselves.
+     */
+    { 0x0418110c, 0x00000001 },
 };
 
 /*
@@ -123,12 +129,18 @@ static const uint32_t stub_plls[] = {
 #define PLL_UPDATE              BIT(22)
 #define PLL_LOCK_DET            BIT(31)
 
-static uint32_t pll_mode(uint32_t val)
+/* The same for an older kind, which has its lock bit in a status register */
+static const uint32_t stub_old_plls[] = {
+    0x04181020, /* the first PLL of the modem */
+};
+#define OLD_PLL_STATUS          0x1c
+#define OLD_PLL_LOCK            BIT(16)
+
+static bool pll_is_on(uint32_t mode)
 {
     const uint32_t on = PLL_BYPASSNL | PLL_RESET_N;
 
-    val &= ~(PLL_UPDATE | PLL_LOCK_DET);
-    return (val & on) == on ? val | PLL_LOCK_DET : val;
+    return (mode & on) == on;
 }
 
 /*
@@ -202,7 +214,14 @@ static void stub_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     w->val = deposit32(w->val, (addr & 3) * 8, size * 8, val);
     for (int i = 0; i < ARRAY_SIZE(stub_plls); i++) {
         if (stub_plls[i] == reg) {
-            w->val = pll_mode(w->val);
+            w->val &= ~(PLL_UPDATE | PLL_LOCK_DET);
+            w->val |= pll_is_on(w->val) ? PLL_LOCK_DET : 0;
+        }
+    }
+    for (int i = 0; i < ARRAY_SIZE(stub_old_plls); i++) {
+        if (stub_old_plls[i] == reg) {
+            stub_word(opaque, reg + OLD_PLL_STATUS)->val =
+                pll_is_on(w->val) ? OLD_PLL_LOCK : 0;
         }
     }
     if (bsearch(&reg, stub_rcgs, ARRAY_SIZE(stub_rcgs), sizeof(reg),
