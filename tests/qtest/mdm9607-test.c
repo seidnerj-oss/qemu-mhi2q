@@ -287,24 +287,27 @@ static void test_rpm_channel(void)
 
     unlink(kernel);
     table = smem_item(qts, 13, 64 * 32);
-    qtest_memread(qts, table, name, sizeof(name));
+    /* Entry 0 stays free for the data channel, which always has number 0. */
+    qtest_memread(qts, table + 32, name, sizeof(name));
     g_assert_cmpstr(name, ==, "rpm_requests");
-    g_assert_cmpuint(qtest_readl(qts, table + 20), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, table + 24), ==, 16 | 1 << 9);
-    g_assert_cmpuint(qtest_readl(qts, table + 28), ==, 1);
-    for (int i = 32; i < 64 * 32; i += 4) {
-        g_assert_cmphex(qtest_readl(qts, table + i), ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, table + 32 + 20), ==, 1);
+    g_assert_cmphex(qtest_readl(qts, table + 32 + 24), ==, 16 | 1 << 9);
+    g_assert_cmpuint(qtest_readl(qts, table + 32 + 28), ==, 1);
+    for (int i = 0; i < 64 * 32; i += 4) {
+        if (i / 32 != 1) {
+            g_assert_cmphex(qtest_readl(qts, table + i), ==, 0);
+        }
     }
 
     /* The guest's half comes first and is closed. */
-    info = smem_item(qts, 14, 2 * sizeof(rpm_half));
+    info = smem_item(qts, 15, 2 * sizeof(rpm_half));
     for (int i = 0; i < ARRAY_SIZE(rpm_half); i++) {
         g_assert_cmpuint(qtest_readl(qts, info + i * 4), ==, 0);
         g_assert_cmpuint(qtest_readl(qts, info + sizeof(rpm_half) + i * 4),
                          ==, rpm_half[i]);
     }
 
-    fifo = smem_item(qts, 338, 2 * 1024);
+    fifo = smem_item(qts, 339, 2 * 1024);
     for (int i = 0; i < 2 * 1024; i += 4) {
         g_assert_cmphex(qtest_readl(qts, fifo + i), ==, 0);
     }
@@ -469,9 +472,9 @@ static void test_rpm_requests(void)
     uint32_t head, tail;
 
     unlink(kernel);
-    c.modem = smem_item(qts, 14, 88);
+    c.modem = smem_item(qts, 15, 88);
     c.rpm = c.modem + 44;
-    c.tx = smem_item(qts, 338, 2 * SMD_FIFO_SIZE);
+    c.tx = smem_item(qts, 339, 2 * SMD_FIFO_SIZE);
     c.rx = c.tx + SMD_FIFO_SIZE;
     qtest_writel(qts, L2VIC_TYPE1, 1);
 

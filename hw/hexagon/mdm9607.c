@@ -406,10 +406,15 @@ static const struct {
  * the channel for requests, so create that channel in shared memory, with the
  * RPM's half about to open.  Requests are acknowledged but change nothing.
  * See the "qcom,smd" driver of Linux for the structures.
+ *
+ * The number of a channel selects its table entry and its two memory items.
+ * Number 0 belongs to the data channel between the modem and the application
+ * processor, so the RPM has the next one.
  */
 #define SMEM_ITEM_SMD_TABLE     13
 #define SMEM_ITEM_SMD_INFO      14
 #define SMEM_ITEM_SMD_FIFO      338
+#define SMD_RPM_CHANNEL         1
 #define SMD_EDGE_MODEM_RPM      16
 #define SMD_FLAG_PACKET         (1 << 9)
 #define SMD_STATE_OPENING       1
@@ -661,13 +666,15 @@ static void smem_add_item(SmemHeader *h, int item, uint32_t offset,
 static uint32_t mdm9607_init_rpm_channel(SmemHeader *h)
 {
     g_autofree SmdRpmItems *smd = g_new0(SmdRpmItems, 1);
+    SmdTableEntry *entry = &smd->table[SMD_RPM_CHANNEL];
 
     QEMU_BUILD_BUG_ON(sizeof(smd->table) != 0x800);
     QEMU_BUILD_BUG_ON(sizeof(SmdHalf) != 44);
 
-    pstrcpy(smd->table[0].name, sizeof(smd->table[0].name), "rpm_requests");
-    smd->table[0].flags = cpu_to_le32(SMD_EDGE_MODEM_RPM | SMD_FLAG_PACKET);
-    smd->table[0].ref_count = cpu_to_le32(1);
+    pstrcpy(entry->name, sizeof(entry->name), "rpm_requests");
+    entry->cid = cpu_to_le32(SMD_RPM_CHANNEL);
+    entry->flags = cpu_to_le32(SMD_EDGE_MODEM_RPM | SMD_FLAG_PACKET);
+    entry->ref_count = cpu_to_le32(1);
 
     smd->rpm.state = cpu_to_le32(SMD_STATE_OPENING);
     smd->rpm.dsr = cpu_to_le32(1);
@@ -678,10 +685,10 @@ static uint32_t mdm9607_init_rpm_channel(SmemHeader *h)
     smem_add_item(h, SMEM_ITEM_SMD_TABLE,
                   SMEM_HEAP_START + offsetof(SmdRpmItems, table),
                   sizeof(smd->table));
-    smem_add_item(h, SMEM_ITEM_SMD_INFO,
+    smem_add_item(h, SMEM_ITEM_SMD_INFO + SMD_RPM_CHANNEL,
                   SMEM_HEAP_START + offsetof(SmdRpmItems, modem),
                   sizeof(smd->modem) + sizeof(smd->rpm));
-    smem_add_item(h, SMEM_ITEM_SMD_FIFO,
+    smem_add_item(h, SMEM_ITEM_SMD_FIFO + SMD_RPM_CHANNEL,
                   SMEM_HEAP_START + offsetof(SmdRpmItems, fifo),
                   sizeof(smd->fifo));
     rom_add_blob_fixed("mdm9607.smd-rpm", smd, sizeof(*smd),
