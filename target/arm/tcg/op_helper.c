@@ -472,12 +472,28 @@ void HELPER(sev)(CPUARMState *env)
 {
     CPUState *self = env_cpu(env), *cs;
 
-    BQL_LOCK_GUARD();
+    CPU_FOREACH(cs) {
+        qatomic_set(&ARM_CPU(cs)->env.event_register, true);
+    }
+
+    /*
+     * Write event_register before reading halt_reason. Pairs with the
+     * barrier in arm_halt_wfe(): either we see that the target is going to
+     * sleep, or the target sees the event before it sleeps.
+     */
+    smp_mb();
 
     CPU_FOREACH(cs) {
-        ARMCPU *target_cpu = ARM_CPU(cs);
-        target_cpu->env.event_register = true;
-        if (cs != self) {
+        /*
+         * An event wakes only a CPU that sleeps in WFE, see
+         * arm_cpu_has_work(). Guests can use SEV for every unlock, so don't
+         * take the BQL for CPUs in any other state. For a sleeping CPU the
+         * BQL is needed: it keeps the kick out of the gap between the
+         * target's last look at event_register and its wait on halt_cond.
+         */
+        if (cs != self &&
+            qatomic_read(&ARM_CPU(cs)->env.halt_reason) == HALT_WFE) {
+            BQL_LOCK_GUARD();
             qemu_cpu_kick(cs);
         }
     }
@@ -572,6 +588,21 @@ static int64_t gt_calc_next_event_stream(CPUARMState *env)
 
     return next_time;
 }
+
+/* Leave the CPU loop and sleep until an event or an interrupt arrives. */
+static G_NORETURN void arm_halt_wfe(CPUARMState *env)
+{
+    CPUState *cs = env_cpu(env);
+
+    /*
+     * Write halt_reason before arm_cpu_has_work() reads event_register.
+     * Pairs with the barrier in HELPER(sev).
+     */
+    qatomic_set_mb(&env->halt_reason, HALT_WFE);
+    cs->exception_index = EXCP_HLT;
+    cs->halted = 1;
+    cpu_loop_exit(cs);
+}
 #endif
 
 void HELPER(wfe)(CPUARMState *env, uint32_t insn_len)
@@ -590,7 +621,6 @@ void HELPER(wfe)(CPUARMState *env, uint32_t insn_len)
      * 1. Check the Event Register (set by SEV or SEVONPEND).
      * 2. If set, clear it and continue (consume the event).
      */
-    CPUState *cs = env_cpu(env);
     ARMCPU *cpu = env_archcpu(env);
     uint32_t excp;
     int target_el;
@@ -633,10 +663,7 @@ void HELPER(wfe)(CPUARMState *env, uint32_t insn_len)
         }
     }
 
-    qatomic_set(&env->halt_reason, HALT_WFE);
-    cs->exception_index = EXCP_HLT;
-    cs->halted = 1;
-    cpu_loop_exit(cs);
+    arm_halt_wfe(env);
 #endif
 }
 
@@ -728,10 +755,7 @@ void HELPER(wfet)(CPUARMState *env, uint32_t rd)
         }
     }
 
-    qatomic_set(&env->halt_reason, HALT_WFE);
-    cs->exception_index = EXCP_HLT;
-    cs->halted = 1;
-    cpu_loop_exit(cs);
+    arm_halt_wfe(env);
 #endif
 }
 
