@@ -17,18 +17,21 @@
 #include "qemu/host-utils.h"
 #include "qemu/log.h"
 #include "hw/arm/boot.h"
+#include "hw/block/qcom_qpic_nand.h"
 #include "hw/char/msm_uart_dm.h"
 #include "hw/core/boards.h"
 #include "hw/core/irq.h"
 #include "hw/core/loader.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
+#include "hw/dma/qcom_bam.h"
 #include "hw/intc/arm_gic.h"
 #include "hw/misc/qcom-smem.h"
 #include "hw/misc/qcom-spmi-pmic-arb.h"
 #include "hw/misc/qcom_scm.h"
 #include "hw/timer/qct-qtimer.h"
 #include "system/address-spaces.h"
+#include "system/blockdev.h"
 #include "system/runstate.h"
 #include "system/system.h"
 #include "target/arm/cpu.h"
@@ -91,6 +94,17 @@ static const struct {
 #define SPMI_CNFG_BASE          0x0200a000
 #define SPMI_SPI                190
 #define SPMI_EE_APPS            0
+
+/* NAND flash: the controller and its DMA engine, which the modem uses too */
+#define NAND_BASE               0x079b0000
+#define NAND_BAM_BASE           0x07984000
+#define NAND_BAM_PIPES          7
+#define NAND_BAM_SPI            132
+#define NAND_BAM_REVISION       (BIT(23) | 4 << 8 | 0x25)
+#define NAND_CHIP_ID            0x2690ac2c
+#define NAND_PAGE_SIZE          4096
+#define NAND_SPARE_SIZE         256
+#define NAND_PAGES_PER_BLOCK    64
 
 /* The processor-to-processor interrupt register: one bit for each receiver */
 #define IPC_BASE                0x0b011008
@@ -454,6 +468,49 @@ static void mdm9607_init_cpu(Mdm9607LinuxState *s)
     }
 }
 
+static void mdm9607_init_nand(Mdm9607LinuxState *s)
+{
+    DriveInfo *dinfo = drive_get(IF_MTD, 0, 0);
+    DeviceState *bam = qdev_new(TYPE_QCOM_BAM);
+    DeviceState *nand = qdev_new(TYPE_QCOM_QPIC_NAND);
+    uint8_t partitions[QCOM_QPIC_NAND_PARTITIONS_SIZE];
+    const QcomSmemItem items[] = {
+        { QCOM_SMEM_ITEM_PARTITIONS, partitions, sizeof(partitions) },
+    };
+    bool found;
+
+    qdev_prop_set_uint32(bam, "num-pipes", NAND_BAM_PIPES);
+    qdev_prop_set_bit(bam, "layout-v1-7", true);
+    /* The boot loader has turned it on. */
+    qdev_prop_set_bit(bam, "enabled", true);
+    qdev_prop_set_uint32(bam, "revision", NAND_BAM_REVISION);
+    qdev_prop_set_uint8(bam, "ee", 0);
+    object_property_set_link(OBJECT(bam), "memory", OBJECT(get_system_memory()),
+                             &error_fatal);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(bam), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(bam), 0, NAND_BAM_BASE);
+    sysbus_connect_irq(SYS_BUS_DEVICE(bam), 0,
+                       qdev_get_gpio_in(s->gic, NAND_BAM_SPI));
+
+    object_property_set_link(OBJECT(nand), "bam", OBJECT(bam), &error_fatal);
+    qdev_prop_set_uint8(nand, "first-pipe", 0);
+    qdev_prop_set_uint32(nand, "chip-id", NAND_CHIP_ID);
+    qdev_prop_set_uint32(nand, "page-size", NAND_PAGE_SIZE);
+    qdev_prop_set_uint32(nand, "spare-size", NAND_SPARE_SIZE);
+    qdev_prop_set_uint32(nand, "pages-per-block", NAND_PAGES_PER_BLOCK);
+    if (dinfo) {
+        qdev_prop_set_drive_err(nand, "drive", blk_by_legacy_dinfo(dinfo),
+                                &error_fatal);
+    }
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(nand), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(nand), 0, NAND_BASE);
+
+    found = qcom_qpic_nand_find_partitions(QCOM_QPIC_NAND(nand), partitions);
+    stub_word(s, SMEM_INFO_REG)->val =
+        qcom_smem_init(SMEM_BASE, SMEM_SIZE, items,
+                       found ? ARRAY_SIZE(items) : 0);
+}
+
 static void mdm9607_linux_init(MachineState *ms)
 {
     Mdm9607LinuxState *s = MDM9607_LINUX_MACHINE(ms);
@@ -519,8 +576,7 @@ static void mdm9607_linux_init(MachineState *ms)
     sysbus_mmio_map(dev, 4, SPMI_CNFG_BASE);
     sysbus_connect_irq(dev, 0, qdev_get_gpio_in(s->gic, SPMI_SPI));
 
-    stub_word(s, SMEM_INFO_REG)->val =
-        qcom_smem_init(SMEM_BASE, SMEM_SIZE, NULL, 0);
+    mdm9607_init_nand(s);
     mdm9607_init_board_shared();
     stub_word(s, PS_HOLD)->val = 1;
     stub_word(s, SAW_VERSION)->val = SAW_VERSION_3_0;

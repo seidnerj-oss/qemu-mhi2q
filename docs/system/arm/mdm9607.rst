@@ -19,10 +19,11 @@ These devices are modeled:
   written to it
 - the clock controller, as far as Linux waits for it: clocks report whether they
   are on, and a PLL locks at once
+- the NAND flash, if there is a drive for it
 - a stand-in for the secure world that answers secure calls
 
 Every other device address returns the last value written to it, and
-``-d unimp`` lists the accesses. There is no flash chip, USB, SD card or modem.
+``-d unimp`` lists the accesses. There is no USB, SD card or modem.
 
 Pass the kernel, its device tree and a RAM disk::
 
@@ -30,6 +31,17 @@ Pass the kernel, its device tree and a RAM disk::
       -serial null -serial stdio \
       -kernel zImage -dtb board.dtb -initrd rootfs.img \
       -append "console=ttyHSL1,115200"
+
+The NAND flash is a drive, in the format that the ``mdm9607-modem`` machine
+uses (see the Hexagon machines)::
+
+  $ qemu-system-arm -M mdm9607-linux -display none \
+      -serial null -serial stdio -kernel zImage -dtb board.dtb \
+      -drive if=mtd,format=raw,file=nand.bin -append "console=ttyHSL1,115200"
+
+Linux finds its partitions through the table in the flash, which the machine
+copies to shared memory like the boot loader. The kernel does not come from the
+flash.
 
 Some modules have a second shared region in the last megabyte of RAM, which
 their boot loaders fill. Linux on them reads there what each serial port is for.
@@ -41,3 +53,7 @@ These values are assumptions, because no public document gives them:
   memory, 32 words; Linux stops if it does not know the version or finds no
   memory
 - the use of both serial ports for the console
+- the contents of the flash after the end of a page that Linux programs only in
+  part: erased
+- the owners of the pipes of the flash's DMA engine: each processor sees all of
+  them

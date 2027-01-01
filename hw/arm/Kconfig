@@ -833,6 +833,8 @@ config MDM9607_LINUX
     select ARM_GIC
     select HEX_QTIMER
     select MSM_UART_DM
+    select QCOM_BAM
+    select QCOM_QPIC_NAND
     select QCOM_SCM
     select QCOM_SMEM
     select QCOM_SPMI_PMIC_ARB
