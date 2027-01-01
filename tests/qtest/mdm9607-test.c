@@ -50,6 +50,26 @@ static void test_unmodeled(void)
     g_assert_cmphex(readl(CHIP_VERSION), ==, 0x20090000);
 }
 
+/* Accesses of every size share one 32-bit register. */
+static void test_unmodeled_narrow(void)
+{
+    const uint32_t reg = UNMODELED + 0x10;
+
+    writel(reg, 0x44332211);
+    for (int i = 0; i < 4; i++) {
+        g_assert_cmphex(readb(reg + i), ==, 0x11 * (i + 1));
+        g_assert_cmphex(readb(CHIP_VERSION + i), ==,
+                        (0x20090000 >> (i * 8)) & 0xff);
+    }
+    g_assert_cmphex(readw(reg), ==, 0x2211);
+    g_assert_cmphex(readw(reg + 2), ==, 0x4433);
+
+    writeb(reg + 1, 0xaa);
+    g_assert_cmphex(readl(reg), ==, 0x4433aa11);
+    writew(reg + 2, 0xbbcc);
+    g_assert_cmphex(readl(reg), ==, 0xbbccaa11);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -58,6 +78,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/memory", test_memory);
     qtest_add_func("/mdm9607/prng", test_prng);
     qtest_add_func("/mdm9607/unmodeled", test_unmodeled);
+    qtest_add_func("/mdm9607/unmodeled-narrow", test_unmodeled_narrow);
     qtest_start("-machine mdm9607-modem");
     ret = g_test_run();
     qtest_end();

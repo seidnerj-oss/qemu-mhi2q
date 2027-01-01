@@ -11,6 +11,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bitops.h"
 #include "qemu/error-report.h"
 #include "qemu/guest-random.h"
 #include "qemu/host-utils.h"
@@ -94,6 +95,7 @@ static const struct {
     { 0x0194d000, 0x20090000 }, /* TCSR chip version: selects driver tables */
 };
 
+/* @addr is word aligned: accesses of every size share one register */
 static StubWord *stub_word(Mdm9607MachineState *mms, hwaddr addr)
 {
     gpointer key = GUINT_TO_POINTER((guint)addr);
@@ -125,18 +127,19 @@ static void stub_log(const char *dir, hwaddr addr, uint32_t val, uint32_t count)
 
 static uint64_t stub_read(void *opaque, hwaddr addr, unsigned size)
 {
-    StubWord *w = stub_word(opaque, addr);
+    StubWord *w = stub_word(opaque, QEMU_ALIGN_DOWN(addr, 4));
+    uint32_t val = extract32(w->val, (addr & 3) * 8, size * 8);
 
-    stub_log("read ", addr, w->val, ++w->reads);
-    return w->val;
+    stub_log("read ", addr, val, ++w->reads);
+    return val;
 }
 
 static void stub_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
-    StubWord *w = stub_word(opaque, addr);
+    StubWord *w = stub_word(opaque, QEMU_ALIGN_DOWN(addr, 4));
 
-    w->val = val;
-    stub_log("write", addr, w->val, ++w->writes);
+    w->val = deposit32(w->val, (addr & 3) * 8, size * 8, val);
+    stub_log("write", addr, val, ++w->writes);
 }
 
 static const MemoryRegionOps stub_ops = {
@@ -145,7 +148,7 @@ static const MemoryRegionOps stub_ops = {
     .endianness = DEVICE_LITTLE_ENDIAN,
     .valid.min_access_size = 1,
     .valid.max_access_size = 8,
-    .impl.min_access_size = 4,
+    .impl.min_access_size = 1,
     .impl.max_access_size = 4,
 };
 
