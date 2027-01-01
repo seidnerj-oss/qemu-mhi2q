@@ -87,6 +87,8 @@ only check them against a limit or a list of values that they know:
 - the ID of the flash chip
 - the number with which the power switch of the satellite positioning block
   reports that it is on
+- the status with which the DSP's coprocessor reports that it has power; the
+  coprocessor itself is not modeled
 
 These are ordinary values that guests can see:
 

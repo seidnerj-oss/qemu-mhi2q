@@ -204,6 +204,16 @@ static bool pll_is_on(uint32_t mode)
 #define GDSC_STATUS_ON          (1 << 4 | 4)
 
 /*
+ * The power control of the DSP's coprocessor, which is not modeled.  Bit 24
+ * turns it on.  Guests then wait until bits 1:0 of the status are not zero,
+ * and after turning it off until they are.  The value 1 is an assumption.
+ */
+#define COPROC_POWER            0x040800f0
+#define COPROC_POWER_ON_SHIFT   24
+#define COPROC_STATUS           0x040800f4
+#define COPROC_STATUS_ON        1
+
+/*
  * Command registers of root clock generators, in ascending order.  They take a
  * new configuration at once.  See the "rcg2" clocks of Linux.
  */
@@ -344,6 +354,10 @@ static void stub_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     if (reg == GDSC_REG) {
         w->val = deposit32(w->val, GDSC_STATUS_SHIFT, GDSC_STATUS_LENGTH,
                            w->val & GDSC_OFF ? 0 : GDSC_STATUS_ON);
+    }
+    if (reg == COPROC_POWER) {
+        stub_word(opaque, COPROC_STATUS)->val =
+            extract32(w->val, COPROC_POWER_ON_SHIFT, 1) ? COPROC_STATUS_ON : 0;
     }
     if (reg == RADIO_FLAGS ||
         (reg == RADIO_SIGNAL && (val & RADIO_SIGNAL_MAILBOX))) {

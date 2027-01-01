@@ -23,6 +23,8 @@
 #define CLK_BRANCH_FIRST 0x0418107c
 #define CLK_BRANCH_LAST 0x04181088
 #define GDSC_REG        0x042f801c
+#define COPROC_POWER    0x040800f0
+#define COPROC_STATUS   0x040800f4
 #define RADIO_FLAGS     0x0430ffc0
 #define RADIO_REQUEST   0x0430ffc4
 #define RADIO_ACK       0x0430ffc8
@@ -166,6 +168,19 @@ static void test_power_switch(void)
     g_assert_cmphex(readl(GDSC_REG), ==, 0xa03330e4);
     writel(GDSC_REG, readl(GDSC_REG) | 1);
     g_assert_cmphex(readl(GDSC_REG), ==, 0x003330e5);
+}
+
+/* The status of the DSP's coprocessor follows its power bit. */
+static void test_coprocessor_power(void)
+{
+    g_assert_cmphex(readl(COPROC_STATUS), ==, 0);
+    writel(COPROC_POWER, 0x003c00ff);
+    g_assert_cmphex(readl(COPROC_STATUS), ==, 0);
+    writel(COPROC_POWER, 0x011c00ff);
+    g_assert_cmphex(readl(COPROC_POWER), ==, 0x011c00ff);
+    g_assert_cmphex(readl(COPROC_STATUS), ==, 1);
+    writel(COPROC_POWER, 0x001c00ff);
+    g_assert_cmphex(readl(COPROC_STATUS), ==, 0);
 }
 
 /* Guests check that their sequence fits before they write it. */
@@ -696,6 +711,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/switch", test_switch);
     qtest_add_func("/mdm9607/clk-branch", test_clk_branch);
     qtest_add_func("/mdm9607/power-switch", test_power_switch);
+    qtest_add_func("/mdm9607/coprocessor-power", test_coprocessor_power);
     qtest_add_func("/mdm9607/radio-processor", test_radio_processor);
     qtest_add_func("/mdm9607/power-sequencer", test_power_sequencer);
     qtest_add_func("/mdm9607/info-registers", test_info_registers);
