@@ -7,6 +7,11 @@ config HEX_DSP
     select HEX_QTIMER
     select ARM_COMPATIBLE_SEMIHOSTING
 
+config HEX_MDM9607
+    bool
+    default y
+    depends on HEX_DSP
+
 config HEX_BOARD
     bool
     depends on HEX_DSP && FDT

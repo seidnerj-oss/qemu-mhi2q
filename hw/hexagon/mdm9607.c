@@ -1,0 +1,241 @@
+/*
+ * Hexagon v55 modem subsystem of the MDM9x07 family.
+ *
+ * Models the modem DSP on its own: the application processor, the radio and
+ * the other bus masters are absent.  Every device that is not modeled is
+ * covered by one catch-all region that returns the last value written, or the
+ * reset value (zero unless listed in stub_resets).  "-d unimp" lists what the
+ * guest asks for there.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#include "qemu/osdep.h"
+#include "qemu/error-report.h"
+#include "qemu/guest-random.h"
+#include "qemu/host-utils.h"
+#include "qemu/log.h"
+#include "qemu/units.h"
+#include "qapi/error.h"
+#include "cpu.h"
+#include "elf.h"
+#include "hw/core/boards.h"
+#include "hw/core/loader.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/hexagon/hex-subsys.h"
+#include "hw/hexagon/hexagon.h"
+#include "system/address-spaces.h"
+#include "system/reset.h"
+
+#include "machine_cfg_v55_mdm9607.h.inc"
+
+#define TYPE_MDM9607_MACHINE MACHINE_TYPE_NAME("mdm9607-modem")
+OBJECT_DECLARE_SIMPLE_TYPE(Mdm9607MachineState, MDM9607_MACHINE)
+
+/* Hardware threads: fixed, the guest kernel is configured for this number. */
+#define MDM9607_THREADS 3
+
+struct Mdm9607MachineState {
+    HexagonCommonMachineState parent_obj;
+
+    MemoryRegion tcm;
+    MemoryRegion prng;
+    MemoryRegion stub;
+    GHashTable *stub_words;
+};
+
+/* Random number generator */
+#define PRNG_BASE               0x00022000
+#define PRNG_SIZE               0x200
+#define PRNG_DATA_OUT           0x0
+#define PRNG_STATUS             0x4
+#define PRNG_STATUS_DATA_AVAIL  1
+
+static uint64_t prng_read(void *opaque, hwaddr addr, unsigned size)
+{
+    uint32_t val = 0;
+
+    switch (addr) {
+    case PRNG_DATA_OUT:
+        qemu_guest_getrandom_nofail(&val, sizeof(val));
+        break;
+    case PRNG_STATUS:
+        val = PRNG_STATUS_DATA_AVAIL;
+        break;
+    }
+    return val;
+}
+
+static void prng_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    /* Configuration only: the generator is always on. */
+}
+
+static const MemoryRegionOps prng_ops = {
+    .read = prng_read,
+    .write = prng_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .impl.min_access_size = 4,
+    .impl.max_access_size = 4,
+};
+
+/* Catch-all for devices that are not modeled */
+typedef struct StubWord {
+    uint32_t val;
+    uint32_t reads;
+    uint32_t writes;
+} StubWord;
+
+/* Registers that do not read as zero after reset */
+static const struct {
+    uint32_t addr;
+    uint32_t val;
+} stub_resets[] = {
+    { 0x0194d000, 0x20090000 }, /* TCSR chip version: selects driver tables */
+};
+
+static StubWord *stub_word(Mdm9607MachineState *mms, hwaddr addr)
+{
+    gpointer key = GUINT_TO_POINTER((guint)addr);
+    StubWord *w = g_hash_table_lookup(mms->stub_words, key);
+
+    if (!w) {
+        w = g_new0(StubWord, 1);
+        for (int i = 0; i < ARRAY_SIZE(stub_resets); i++) {
+            if (stub_resets[i].addr == addr) {
+                w->val = stub_resets[i].val;
+            }
+        }
+        g_hash_table_insert(mms->stub_words, key, w);
+    }
+    return w;
+}
+
+/* Log when a count reaches a power of two, so a polling loop stays short. */
+static void stub_log(const char *dir, hwaddr addr, uint32_t val, uint32_t count)
+{
+    if (is_power_of_2(count)) {
+        qemu_log_mask(LOG_UNIMP, "mdm9607: %s 0x%08" HWADDR_PRIx
+                      " value 0x%08" PRIx32 " count %" PRIu32
+                      " cpu %d pc 0x%08" PRIx32 "\n", dir, addr, val, count,
+                      current_cpu ? current_cpu->cpu_index : -1,
+                      current_cpu ? cpu_env(current_cpu)->gpr[HEX_REG_PC] : 0);
+    }
+}
+
+static uint64_t stub_read(void *opaque, hwaddr addr, unsigned size)
+{
+    StubWord *w = stub_word(opaque, addr);
+
+    stub_log("read ", addr, w->val, ++w->reads);
+    return w->val;
+}
+
+static void stub_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    StubWord *w = stub_word(opaque, addr);
+
+    w->val = val;
+    stub_log("write", addr, w->val, ++w->writes);
+}
+
+static const MemoryRegionOps stub_ops = {
+    .read = stub_read,
+    .write = stub_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 8,
+    .impl.min_access_size = 4,
+    .impl.max_access_size = 4,
+};
+
+static void mdm9607_cpu_reset(void *opaque)
+{
+    cpu_reset(CPU(opaque));
+}
+
+static uint32_t mdm9607_load_image(MachineState *ms)
+{
+    uint64_t entry;
+
+    if (load_elf_ram_sym(ms->kernel_filename, NULL, NULL, NULL, &entry, NULL,
+                         NULL, NULL, 0, EM_HEXAGON, 0, 0,
+                         &address_space_memory, false, NULL) <= 0) {
+        error_report("could not load ELF image '%s'", ms->kernel_filename);
+        exit(EXIT_FAILURE);
+    }
+    return entry;
+}
+
+static void mdm9607_init(MachineState *ms)
+{
+    Mdm9607MachineState *mms = MDM9607_MACHINE(ms);
+    HexagonCommonMachineState *hms = HEXAGON_COMMON_MACHINE(ms);
+    const struct hexagon_machine_config *cfg = &v55_mdm9607;
+    HexagonCPU *cpus[MDM9607_THREADS];
+
+    /*
+     * The exact revision of this core is not documented; guests that check it
+     * accept this one.
+     */
+    hex_subsys_create(hms, cfg, v56_rev);
+
+    memory_region_init_ram(&mms->tcm, NULL, "tcm.ram", cfg->l2tcm_size,
+                           &error_fatal);
+    memory_region_add_subregion(get_system_memory(),
+                                (hwaddr)cfg->cfgtable.l2tcm_base << 16,
+                                &mms->tcm);
+
+    mms->stub_words = g_hash_table_new_full(NULL, NULL, NULL, g_free);
+    memory_region_init_io(&mms->stub, OBJECT(ms), &stub_ops, mms,
+                          "mdm9607.stub", 4 * GiB);
+    memory_region_add_subregion_overlap(get_system_memory(), 0, &mms->stub,
+                                        -1000);
+    memory_region_init_io(&mms->prng, OBJECT(ms), &prng_ops, mms,
+                          "mdm9607.prng", PRNG_SIZE);
+    memory_region_add_subregion(get_system_memory(), PRNG_BASE, &mms->prng);
+
+    for (int i = 0; i < MDM9607_THREADS; i++) {
+        cpus[i] = HEXAGON_CPU(object_new(ms->cpu_type));
+        qemu_register_reset(mdm9607_cpu_reset, cpus[i]);
+        qdev_prop_set_uint32(DEVICE(cpus[i]), "htid", i);
+        qdev_prop_set_bit(DEVICE(cpus[i]), "start-powered-off", i != 0);
+        if (i == 0 && ms->kernel_filename) {
+            qdev_prop_set_uint32(DEVICE(cpus[i]), "exec-start-addr",
+                                 mdm9607_load_image(ms));
+        }
+        hex_subsys_add_cpu(hms, DEVICE(cpus[i]));
+    }
+    hex_subsys_realize_cluster(hms);
+    for (int i = 0; i < MDM9607_THREADS; i++) {
+        hex_subsys_realize_cpu(hms, DEVICE(cpus[i]), i == 0);
+    }
+}
+
+static void mdm9607_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    mc->desc = "MDM9x07 modem DSP (Hexagon v55)";
+    mc->init = mdm9607_init;
+    mc->default_cpu_type = TYPE_HEXAGON_CPU_V55;
+    mc->default_ram_size = 256 * MiB;
+    mc->min_cpus = MDM9607_THREADS;
+    mc->max_cpus = MDM9607_THREADS;
+    mc->default_cpus = MDM9607_THREADS;
+    mc->no_parallel = 1;
+    mc->no_floppy = 1;
+    mc->no_cdrom = 1;
+    mc->no_serial = 1;
+}
+
+static const TypeInfo mdm9607_types[] = {
+    {
+        .name = TYPE_MDM9607_MACHINE,
+        .parent = TYPE_HEXAGON_COMMON_MACHINE,
+        .instance_size = sizeof(Mdm9607MachineState),
+        .class_init = mdm9607_class_init,
+    },
+};
+
+DEFINE_TYPES(mdm9607_types)

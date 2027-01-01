@@ -20,6 +20,7 @@ struct hexagon_board_boot_info {
 
 typedef enum {
     unknown_rev = 0,
+    v56_rev = 0x8156,
     v66_rev = 0xa666,
     v67_rev = 0x2667,
     v68_rev = 0x8d68,

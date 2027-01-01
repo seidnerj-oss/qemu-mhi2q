@@ -14,6 +14,7 @@
 #include "hw/hexagon/machine_cfg_v66g_1024.h.inc"
 #include "hw/hexagon/machine_cfg_qcs6490_cdsp.h.inc"
 #include "hw/hexagon/machine_cfg_sm8975_nsp.h.inc"
+#include "hw/hexagon/machine_cfg_v55_mdm9607.h.inc"
 #include "hw/hexagon/machine_cfg_sa8797p_nsp0.h.inc"
 #include "hw/hexagon/machine_cfg_sc8480xp_nsp0.h.inc"
 #include "hw/hexagon/machine_cfg_sa8775_cdsp0.h.inc"
@@ -352,6 +353,7 @@ static const QtimerMachineCfg qtimer_machines[] = {
     { "sc8480xp-nsp0", &sc8480xp_nsp0 },
     { "sa8797p-nsp0", &sa8797p_nsp0 },
     { "sm8975-nsp", &sm8975_nsp },
+    { "mdm9607-modem", &v55_mdm9607 },
 };
 
 static void test_qtimer_on_machine(gconstpointer data)
