@@ -3,8 +3,8 @@ MDM9x07 application processor (``mdm9607-linux``)
 
 ``mdm9607-linux`` models the application processor of the MDM9x07 modem family:
 one Cortex-A7 with 256 MiB of RAM that runs Linux. The modem DSP of the same chip
-is the ``mdm9607-modem`` machine of ``qemu-system-hexagon``; the two are not
-connected.
+is the ``mdm9607-modem`` machine of ``qemu-system-hexagon``. Each machine runs
+alone, or the two are linked (see below).
 
 These devices are modeled:
 
@@ -46,6 +46,34 @@ flash.
 Some modules have a second shared region in the last megabyte of RAM, which
 their boot loaders fill. Linux on them reads there what each serial port is for.
 The machine prepares this region and gives both ports to the console.
+
+Linking the two processors
+--------------------------
+
+The two machines can run as two processes that share their RAM and send each
+other interrupts. Both need the same three things: the RAM in a file, a small
+control file, and a socket between them. Begin with new, empty files each time::
+
+  $ qemu-system-arm \
+      -M mdm9607-linux,memory-backend=ram,link-chardev=link,link-control=ctl \
+      -object memory-backend-file,id=ram,share=on,size=256M,mem-path=ram.bin \
+      -object memory-backend-file,id=ctl,share=on,size=64K,mem-path=ctl.bin \
+      -chardev socket,id=link,path=link.sock,server=on,wait=off ...
+
+  $ qemu-system-hexagon \
+      -M mdm9607-modem,memory-backend=ram,link-chardev=link,link-control=ctl \
+      -object memory-backend-file,id=ram,share=on,size=256M,mem-path=ram.bin \
+      -object memory-backend-file,id=ctl,share=on,size=64K,mem-path=ctl.bin \
+      -chardev socket,id=link,path=link.sock,reconnect-ms=100 \
+      -kernel modem.elf ...
+
+The start order does not matter. The application processor's machine prepares the
+shared memory, and the modem waits for that. The link carries the interrupts for
+shared memory channels (SMD), state bits (SMSM) and point-to-point signals
+(SMP2P), and the eight hardware locks at ``0x1905000``. When one machine resets,
+so does the other. Each machine has its own clock counters, which begin when the
+machine starts, so they differ by the time between the two starts. Linked
+machines cannot be migrated.
 
 These values are assumptions, because no public document gives them:
 

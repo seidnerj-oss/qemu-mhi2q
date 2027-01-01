@@ -26,6 +26,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/dma/qcom_bam.h"
 #include "hw/intc/arm_gic.h"
+#include "hw/misc/qcom-proc-link.h"
 #include "hw/misc/qcom-smem.h"
 #include "hw/misc/qcom-spmi-pmic-arb.h"
 #include "hw/misc/qcom_scm.h"
@@ -46,6 +47,9 @@ struct Mdm9607LinuxState {
     ARMCPU *cpu;
     DeviceState *gic;
     qemu_irq rpm_doorbell;
+    char *link_chardev;         /* to the modem, or NULL */
+    char *link_control;
+    DeviceState *link;
     MemoryRegion imem;
     MemoryRegion msg_ram;
     MemoryRegion ipc;
@@ -111,6 +115,10 @@ static const struct {
 #define IPC_SIZE                0x4
 #define IPC_RPM                 BIT(0)
 #define RPM_SPI                 168
+#define IPC_MODEM_SHIFT         12 /* the lines of the link, in their order */
+#define MODEM_SPI               25
+
+#define HW_LOCKS_BASE           0x01905000
 
 /* Clearing this register turns the power off or restarts the chip. */
 #define PS_HOLD                 0x004ab000
@@ -328,6 +336,12 @@ static void ipc_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
         qemu_irq_pulse(s->rpm_doorbell);
         val &= ~IPC_RPM;
     }
+    for (int i = 0; s->link && i < QCOM_PROC_LINK_LINES; i++) {
+        if (val & BIT(IPC_MODEM_SHIFT + i)) {
+            qemu_irq_pulse(qdev_get_gpio_in(s->link, i));
+            val &= ~BIT(IPC_MODEM_SHIFT + i);
+        }
+    }
     if (val) {
         qemu_log_mask(LOG_UNIMP, "mdm9607: interrupt to other processors: 0x%"
                       PRIx64 "\n", val);
@@ -511,6 +525,16 @@ static void mdm9607_init_nand(Mdm9607LinuxState *s)
                        found ? ARRAY_SIZE(items) : 0);
 }
 
+static void mdm9607_init_link(Mdm9607LinuxState *s)
+{
+    s->link = qcom_proc_link_create(MACHINE(s), s->link_chardev,
+                                    s->link_control, true, HW_LOCKS_BASE);
+    for (int i = 0; i < QCOM_PROC_LINK_LINES; i++) {
+        qdev_connect_gpio_out_named(s->link, "interrupt", i,
+                                    qdev_get_gpio_in(s->gic, MODEM_SPI + i));
+    }
+}
+
 static void mdm9607_linux_init(MachineState *ms)
 {
     Mdm9607LinuxState *s = MDM9607_LINUX_MACHINE(ms);
@@ -558,6 +582,10 @@ static void mdm9607_linux_init(MachineState *ms)
                           IPC_SIZE);
     memory_region_add_subregion(mem, IPC_BASE, &s->ipc);
 
+    if (s->link_chardev || s->link_control) {
+        mdm9607_init_link(s);
+    }
+
     for (int i = 0; i < ARRAY_SIZE(uarts); i++) {
         dev = SYS_BUS_DEVICE(qdev_new(TYPE_MSM_UART_DM));
         qdev_prop_set_chr(DEVICE(dev), "chardev", serial_hd(i));
@@ -593,6 +621,40 @@ static void mdm9607_linux_init(MachineState *ms)
     arm_load_kernel(s->cpu, ms, &s->boot_info);
 }
 
+static char *mdm9607_get_link_chardev(Object *obj, Error **errp)
+{
+    return g_strdup(MDM9607_LINUX_MACHINE(obj)->link_chardev);
+}
+
+static void mdm9607_set_link_chardev(Object *obj, const char *value,
+                                     Error **errp)
+{
+    Mdm9607LinuxState *s = MDM9607_LINUX_MACHINE(obj);
+
+    g_free(s->link_chardev);
+    s->link_chardev = g_strdup(value);
+}
+
+static char *mdm9607_get_link_control(Object *obj, Error **errp)
+{
+    return g_strdup(MDM9607_LINUX_MACHINE(obj)->link_control);
+}
+
+static void mdm9607_set_link_control(Object *obj, const char *value,
+                                     Error **errp)
+{
+    Mdm9607LinuxState *s = MDM9607_LINUX_MACHINE(obj);
+
+    g_free(s->link_control);
+    s->link_control = g_strdup(value);
+}
+
+static void mdm9607_linux_finalize(Object *obj)
+{
+    g_free(MDM9607_LINUX_MACHINE(obj)->link_chardev);
+    g_free(MDM9607_LINUX_MACHINE(obj)->link_control);
+}
+
 static void mdm9607_linux_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -606,6 +668,17 @@ static void mdm9607_linux_class_init(ObjectClass *oc, const void *data)
     mc->no_floppy = 1;
     mc->no_cdrom = 1;
     mc->no_parallel = 1;
+
+    object_class_property_add_str(oc, "link-chardev",
+                                  mdm9607_get_link_chardev,
+                                  mdm9607_set_link_chardev);
+    object_class_property_set_description(oc, "link-chardev",
+        "Character device that connects this machine to the modem's");
+    object_class_property_add_str(oc, "link-control",
+                                  mdm9607_get_link_control,
+                                  mdm9607_set_link_control);
+    object_class_property_set_description(oc, "link-control",
+        "Shared memory backend for the state of the link");
 }
 
 static const TypeInfo mdm9607_linux_types[] = {
@@ -613,6 +686,7 @@ static const TypeInfo mdm9607_linux_types[] = {
         .name = TYPE_MDM9607_LINUX_MACHINE,
         .parent = TYPE_MACHINE,
         .instance_size = sizeof(Mdm9607LinuxState),
+        .instance_finalize = mdm9607_linux_finalize,
         .class_init = mdm9607_linux_class_init,
     },
 };

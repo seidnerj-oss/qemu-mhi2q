@@ -5,7 +5,11 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/atomic.h"
 #include "qemu/bswap.h"
+#include "qemu/processor.h"
+#include "qemu/timer.h"
+#include <sys/mman.h>
 #include "elf.h"
 #include "libqtest-single.h"
 
@@ -953,6 +957,281 @@ static void test_interrupt(void)
     qtest_quit(qts);
 }
 
+/*
+ * The machine linked to the application processor, in a second process.  These
+ * tests need the binary of the other target in QTEST_QEMU_BINARY_ARM.
+ */
+#define ARM_BINARY      "QTEST_QEMU_BINARY_ARM"
+#define HW_LOCK         0x01908000
+#define LINK_RAM_SIZE   0x10000000
+#define LINK_CONTROL_SIZE 0x10000
+#define LINK_CONTROL_LOCK 2                 /* the first one, in words */
+#define LINK_COUNTER    (DDR_BASE + 0x01000000)
+#define MODEM_IPC       0x04105000
+#define MODEM_IPC_SHIFT 4
+#define MODEM_LINES(x)  ((x) << 4)          /* 36 to 38 */
+#define ARM_IPC         0x0b011008
+#define ARM_IPC_SHIFT   12
+#define ARM_GIC_PENDING 0x0b000204          /* interrupts 57 to 59 */
+#define ARM_GIC_CLEAR   0x0b000284
+#define ARM_GIC_CONFIG  0x0b000c0c
+#define ARM_GIC_EDGE    (1u << 19 | 1u << 21 | 1u << 23)
+#define ARM_LINES(x)    ((uint32_t)(x) << 25)
+
+typedef struct Linked {
+    char *dir;
+    QTestState *arm;
+    QTestState *modem;
+} Linked;
+
+static QTestState *link_start(Linked *l, bool arm, const char *extra)
+{
+    g_autofree char *args = g_strdup_printf(
+        "-machine %s,memory-backend=ram,link-chardev=link,link-control=control "
+        "-object memory-backend-file,id=ram,share=on,size=256M,mem-path=%s/ram "
+        "-object memory-backend-file,id=control,share=on,size=64K,"
+        "mem-path=%s/control "
+        "-chardev socket,id=link,path=%s/socket%s %s",
+        arm ? "mdm9607-linux" : "mdm9607-modem", l->dir, l->dir, l->dir,
+        arm ? ",server=on,wait=off" : ",reconnect-ms=100", extra);
+
+    return qtest_init_ext(arm ? ARM_BINARY : NULL, args, NULL, true);
+}
+
+static bool link_init(Linked *l)
+{
+    GError *err = NULL;
+
+    if (!getenv(ARM_BINARY)) {
+        g_test_skip(ARM_BINARY " is not set");
+        return false;
+    }
+    l->dir = g_dir_make_tmp("mdm9607-XXXXXX", &err);
+    g_assert_no_error(err);
+    return true;
+}
+
+static void link_quit(Linked *l)
+{
+    static const char *const files[] = { "ram", "control", "socket" };
+
+    qtest_quit(l->modem);
+    qtest_quit(l->arm);
+    for (int i = 0; i < ARRAY_SIZE(files); i++) {
+        g_autofree char *path = g_build_filename(l->dir, files[i], NULL);
+
+        unlink(path);
+    }
+    rmdir(l->dir);
+    g_free(l->dir);
+}
+
+static void wait_for_bits(QTestState *qts, uint32_t addr, uint32_t mask,
+                          uint32_t val)
+{
+    for (int i = 0; i < 1000 && (qtest_readl(qts, addr) & mask) != val; i++) {
+        g_usleep(1000);
+    }
+    g_assert_cmphex(qtest_readl(qts, addr) & mask, ==, val);
+}
+
+/* Each line arrives on the other side, alone, and again after that. */
+static void test_link_doorbells(void)
+{
+    Linked l;
+
+    if (!link_init(&l)) {
+        return;
+    }
+    l.arm = link_start(&l, true, "");
+    l.modem = link_start(&l, false, "");
+    qtest_writel(l.arm, ARM_GIC_CONFIG, ARM_GIC_EDGE);
+    qtest_writel(l.modem, L2VIC_TYPE1, MODEM_LINES(7));
+
+    /* The RAM is one, and the application processor has prepared it. */
+    g_assert_cmphex(qtest_readl(l.modem, qtest_readl(l.modem, SMEM_INFO_REG)),
+                    ==, 0x49494953);
+    qtest_writel(l.modem, LINK_COUNTER, 0x12345678);
+    g_assert_cmphex(qtest_readl(l.arm, LINK_COUNTER), ==, 0x12345678);
+
+    for (int i = 0; i < 6; i++) {
+        int line = i % 3;
+
+        qtest_writel(l.arm, ARM_IPC, 1u << (ARM_IPC_SHIFT + line));
+        wait_for_bits(l.modem, L2VIC_PENDING1, MODEM_LINES(7),
+                      MODEM_LINES(1 << line));
+        qtest_writel(l.modem, L2VIC_PENDING1, 0);
+        wait_for_bits(l.modem, L2VIC_PENDING1, MODEM_LINES(7), 0);
+
+        qtest_writel(l.modem, MODEM_IPC, 1u << (MODEM_IPC_SHIFT + line));
+        wait_for_bits(l.arm, ARM_GIC_PENDING, ARM_LINES(7),
+                      ARM_LINES(1 << line));
+        qtest_writel(l.arm, ARM_GIC_CLEAR, ARM_LINES(7));
+        wait_for_bits(l.arm, ARM_GIC_PENDING, ARM_LINES(7), 0);
+    }
+    link_quit(&l);
+}
+
+typedef struct LockUser {
+    QTestState *qts;
+    uint32_t id;
+    int rounds;
+    uint64_t busy;
+} LockUser;
+
+static void *lock_user(void *opaque)
+{
+    LockUser *u = opaque;
+
+    for (int i = 0; i < u->rounds; i++) {
+        for (;;) {
+            qtest_writel(u->qts, HW_LOCK, u->id);
+            if (qtest_readl(u->qts, HW_LOCK) == u->id) {
+                break;
+            }
+            u->busy++;
+        }
+        qtest_writel(u->qts, LINK_COUNTER,
+                     qtest_readl(u->qts, LINK_COUNTER) + 1);
+        qtest_writel(u->qts, HW_LOCK, 0);
+    }
+    return NULL;
+}
+
+/*
+ * Accesses through the test protocol are too slow to meet another one in the
+ * middle of a change of the lock.  So this user changes the lock and the
+ * counter in the files themselves.  It keeps the lock for a while: if both
+ * sides believe that they have it, one of them loses the other's changes.
+ */
+#define FAST_HOLD_NS    10000
+#define FAST_FREE_NS    5000
+
+typedef struct FastUser {
+    uint32_t *lock;
+    uint32_t *counter;
+    uint32_t rounds;
+    bool stop;
+} FastUser;
+
+static void spin(int64_t ns)
+{
+    int64_t end = get_clock() + ns;
+
+    while (get_clock() < end) {
+        cpu_relax();
+    }
+}
+
+static void *fast_lock_user(void *opaque)
+{
+    FastUser *u = opaque;
+
+    while (!qatomic_read(&u->stop)) {
+        if (!qatomic_cmpxchg(u->lock, 0, 3)) {
+            uint32_t count = qatomic_read(u->counter);
+
+            spin(FAST_HOLD_NS);
+            qatomic_set(u->counter, count + 1);
+            u->rounds++;
+            qatomic_store_release(u->lock, 0);
+            spin(FAST_FREE_NS);
+        }
+    }
+    return NULL;
+}
+
+static void *map_file(const char *dir, const char *name, size_t size)
+{
+    g_autofree char *path = g_build_filename(dir, name, NULL);
+    int fd = open(path, O_RDWR);
+    void *p;
+
+    g_assert_cmpint(fd, >=, 0);
+    p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    g_assert_true(p != MAP_FAILED);
+    close(fd);
+    return p;
+}
+
+/* A counter in shared RAM stays exact when all sides change it. */
+static void test_link_locks(void)
+{
+    const int rounds = g_test_slow() ? 50000 : 1000;
+    Linked l;
+    LockUser u[2];
+    FastUser fast = {};
+    GThread *thread, *fast_thread;
+    uint8_t *ram;
+    uint32_t *control;
+
+    if (!link_init(&l)) {
+        return;
+    }
+    l.arm = link_start(&l, true, "");
+    l.modem = link_start(&l, false, "");
+
+    /* A lock that is held stays with its owner, and the next one is free. */
+    qtest_writel(l.arm, HW_LOCK, 1);
+    qtest_writel(l.modem, HW_LOCK, 2);
+    g_assert_cmpuint(qtest_readl(l.modem, HW_LOCK), ==, 1);
+    g_assert_cmpuint(qtest_readl(l.modem, HW_LOCK + 0x1000), ==, 0);
+    qtest_writel(l.arm, HW_LOCK, 0);
+    g_assert_cmpuint(qtest_readl(l.modem, HW_LOCK), ==, 0);
+
+    qtest_writel(l.arm, LINK_COUNTER, 0);
+    u[0] = (LockUser) { .qts = l.arm, .id = 1, .rounds = rounds };
+    u[1] = (LockUser) { .qts = l.modem, .id = 2, .rounds = rounds };
+    ram = map_file(l.dir, "ram", LINK_RAM_SIZE);
+    control = map_file(l.dir, "control", LINK_CONTROL_SIZE);
+    fast.lock = &control[LINK_CONTROL_LOCK + 3];
+    fast.counter = (uint32_t *)(ram + LINK_COUNTER - DDR_BASE);
+    fast_thread = g_thread_new("fast", fast_lock_user, &fast);
+    thread = g_thread_new("modem", lock_user, &u[1]);
+    lock_user(&u[0]);
+    g_thread_join(thread);
+    qatomic_set(&fast.stop, true);
+    g_thread_join(fast_thread);
+    g_test_message("lock was busy %" PRIu64 " and %" PRIu64 " times, "
+                   "%u fast rounds", u[0].busy, u[1].busy, fast.rounds);
+    g_assert_cmpuint(qtest_readl(l.arm, LINK_COUNTER), ==,
+                     2 * rounds + fast.rounds);
+    munmap(ram, LINK_RAM_SIZE);
+    munmap(control, LINK_CONTROL_SIZE);
+    link_quit(&l);
+}
+
+/* The modem waits for the application processor, and both reset together. */
+static void test_link_reset(void)
+{
+    g_autofree char *kernel = create_kernel(int_guest, ARRAY_SIZE(int_guest));
+    g_autofree char *args = g_strdup_printf("-accel tcg -kernel %s", kernel);
+    Linked l;
+
+    if (!link_init(&l)) {
+        unlink(kernel);
+        return;
+    }
+    l.modem = link_start(&l, false, args);
+    unlink(kernel);
+    g_usleep(200 * 1000);
+    g_assert_cmphex(qtest_readl(l.modem, INT_READY), ==, 0);
+    l.arm = link_start(&l, true, "");
+    wait_for(l.modem, INT_READY, 3);
+
+    for (int i = 0; i < 2; i++) {
+        qtest_writel(l.arm, HW_LOCK, 1);
+        qtest_writel(l.arm, ARM_GIC_CONFIG, ARM_GIC_EDGE);
+        qtest_writel(l.arm, INT_READY, 0);
+        qtest_qmp_assert_success(i ? l.modem : l.arm,
+                                 "{ 'execute': 'system_reset' }");
+        wait_for(l.modem, INT_READY, 3);
+        wait_for(l.arm, ARM_GIC_CONFIG, 0);
+        g_assert_cmpuint(qtest_readl(l.modem, HW_LOCK), ==, 0);
+    }
+    link_quit(&l);
+}
+
 /* Without a kernel there was no boot loader. */
 static void test_no_shared_memory(void)
 {
@@ -987,6 +1266,9 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/smd-peer-other", test_smd_peer_other);
     qtest_add_func("/mdm9607/interrupt", test_interrupt);
     qtest_add_func("/mdm9607/no-shared-memory", test_no_shared_memory);
+    qtest_add_func("/mdm9607/link/doorbells", test_link_doorbells);
+    qtest_add_func("/mdm9607/link/locks", test_link_locks);
+    qtest_add_func("/mdm9607/link/reset", test_link_reset);
     qtest_start("-machine mdm9607-modem");
     ret = g_test_run();
     qtest_end();

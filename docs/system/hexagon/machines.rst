@@ -53,7 +53,10 @@ machine also prepares the shared memory that a boot loader would leave behind: a
 heap with its header, and the register that holds its address. The heap already
 has the channel to the power management processor, because the guest waits for
 it. Requests for regulators, clocks and bus bandwidth are acknowledged there but
-change nothing; ``-d unimp`` lists the requests that get no answer. No other
+change nothing; ``-d unimp`` lists the requests that get no answer.
+
+The application processor of the chip is a machine of ``qemu-system-arm``. See
+:doc:`/system/arm/mdm9607` for how to link the two. Without that, no other
 processor is modeled.
 
 The modem offers its services to the application processor on channels in shared
@@ -99,6 +102,8 @@ only check them against a limit or a list of values that they know:
 - the revision of the DMA engines of the flash controller and the crypto engine,
   with four execution environments, and the number of their pipes
 - the ID of the flash chip
+- the lines for state bits (SMSM) and point-to-point signals (SMP2P) between the
+  modem and the application processor: those after the line for channels
 - the number with which the power switch of the satellite positioning block
   reports that it is on, and the bits with which a clock of that block is
   stopped and reports that it runs

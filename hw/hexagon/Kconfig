@@ -12,6 +12,7 @@ config HEX_MDM9607
     default y
     depends on HEX_DSP
     select QCOM_CRYPTO
+    select QCOM_PROC_LINK
     select QCOM_QPIC_NAND
     select QCOM_SMD_PEER
     select QCOM_SMEM

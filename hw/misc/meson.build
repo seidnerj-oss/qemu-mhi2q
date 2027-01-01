@@ -205,6 +205,7 @@ system_ss.add(when: 'CONFIG_GEMINI_SYSREGS', if_true: files('gemini_sysregs.c'))
 # Qualcomm Hexagon DSP subsystems
 system_ss.add(when: 'CONFIG_QCOM_QDSP6SS_CLK', if_true: files('qcom-qdsp6ss-clk.c'))
 system_ss.add(when: 'CONFIG_QCOM_CRYPTO', if_true: files('qcom-crypto.c'))
+system_ss.add(when: 'CONFIG_QCOM_PROC_LINK', if_true: files('qcom-proc-link.c'))
 system_ss.add(when: 'CONFIG_QCOM_SMEM', if_true: files('qcom-smem.c'))
 system_ss.add(when: 'CONFIG_QCOM_SMD_PEER', if_true: files('qcom-smd-peer.c'))
 system_ss.add(when: 'CONFIG_QCOM_SPMI_PMIC_ARB', if_true: files('qcom-spmi-pmic-arb.c'))

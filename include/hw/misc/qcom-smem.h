@@ -35,6 +35,9 @@ typedef struct QcomSmemItem {
 hwaddr qcom_smem_init(hwaddr base, uint32_t size, const QcomSmemItem *items,
                       unsigned int count);
 
+/* The address that qcom_smem_init() returns, if another machine calls it. */
+hwaddr qcom_smem_info_addr(hwaddr base, uint32_t size);
+
 /*
  * The RPM, as one processor sees it.  It acknowledges requests for regulators,
  * clocks and bandwidth, but they change nothing.

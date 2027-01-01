@@ -29,6 +29,7 @@
 #include "hw/hexagon/hex-subsys.h"
 #include "hw/hexagon/hexagon.h"
 #include "hw/misc/qcom-crypto.h"
+#include "hw/misc/qcom-proc-link.h"
 #include "hw/misc/qcom-smd-peer.h"
 #include "hw/misc/qcom-smem.h"
 #include "hw/misc/qcom-spmi-pmic-arb.h"
@@ -57,6 +58,9 @@ struct Mdm9607MachineState {
     qemu_irq rpm_doorbell;
     char *smd_channels;         /* to connect to serial ports, or NULL */
     qemu_irq apps_doorbell[MDM9607_SMD_PEERS]; /* of the peers on them */
+    char *link_chardev;         /* to the application processor, or NULL */
+    char *link_control;
+    DeviceState *link;
     MemoryRegion stub;
     GHashTable *stub_words;
     qemu_irq radio_irq;
@@ -411,6 +415,13 @@ static const MemoryRegionOps stub_ops = {
 #define IPC_APPS_SMD            BIT(4)
 #define RPM_L2VIC_IRQ           32
 #define APPS_SMD_L2VIC_IRQ      36
+/*
+ * The lines of the link begin at the two SMD numbers above.  That the other
+ * lines follow in the order of the link is an assumption.
+ */
+#define IPC_APPS_SHIFT          4
+
+#define HW_LOCKS_BASE           0x01905000
 
 static uint64_t ipc_read(void *opaque, hwaddr addr, unsigned size)
 {
@@ -430,6 +441,12 @@ static void ipc_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
             qemu_irq_pulse(mms->apps_doorbell[i]);
         }
         val &= ~IPC_APPS_SMD;
+    }
+    for (int i = 0; mms->link && i < QCOM_PROC_LINK_LINES; i++) {
+        if (val & BIT(IPC_APPS_SHIFT + i)) {
+            qemu_irq_pulse(qdev_get_gpio_in(mms->link, i));
+            val &= ~BIT(IPC_APPS_SHIFT + i);
+        }
     }
     if (val) {
         qemu_log_mask(LOG_UNIMP, "mdm9607: interrupt to other processors: 0x%"
@@ -556,6 +573,41 @@ static void mdm9607_init_smd_peers(Mdm9607MachineState *mms)
     }
 }
 
+static void mdm9607_run_cpu(CPUState *cs, run_on_cpu_data data)
+{
+    cs->halted = 0;
+}
+
+/* The application processor has prepared the shared memory. */
+static void mdm9607_start(void *opaque, int n, int level)
+{
+    if (level) {
+        async_run_on_cpu(first_cpu, mdm9607_run_cpu, RUN_ON_CPU_NULL);
+    }
+}
+
+static void mdm9607_init_link(Mdm9607MachineState *mms)
+{
+    HexagonCommonMachineState *hms = HEXAGON_COMMON_MACHINE(mms);
+
+    if (mms->smd_channels) {
+        error_report("smd-channels stands in for the processor that the link "
+                     "connects");
+        exit(EXIT_FAILURE);
+    }
+    mms->link = qcom_proc_link_create(MACHINE(mms), mms->link_chardev,
+                                      mms->link_control, false, HW_LOCKS_BASE);
+    for (int i = 0; i < QCOM_PROC_LINK_LINES; i++) {
+        qdev_connect_gpio_out_named(mms->link, "interrupt", i,
+                                    qdev_get_gpio_in(hms->l2vic,
+                                                     APPS_SMD_L2VIC_IRQ + i));
+    }
+    qdev_connect_gpio_out_named(mms->link, "start", 0,
+                                qemu_allocate_irq(mdm9607_start, mms, 0));
+    stub_word(mms, SMEM_INFO_REG)->val = qcom_smem_info_addr(SMEM_BASE,
+                                                             SMEM_SIZE);
+}
+
 static void mdm9607_init(MachineState *ms)
 {
     Mdm9607MachineState *mms = MDM9607_MACHINE(ms);
@@ -613,19 +665,23 @@ static void mdm9607_init(MachineState *ms)
     if (mms->smd_channels) {
         mdm9607_init_smd_peers(mms);
     }
+    if (mms->link_chardev || mms->link_control) {
+        mdm9607_init_link(mms);
+    }
 
     for (int i = 0; i < MDM9607_THREADS; i++) {
         cpus[i] = HEXAGON_CPU(object_new(ms->cpu_type));
         qemu_register_reset(mdm9607_cpu_reset, cpus[i]);
         qdev_prop_set_uint32(DEVICE(cpus[i]), "htid", i);
-        qdev_prop_set_bit(DEVICE(cpus[i]), "start-powered-off", i != 0);
+        qdev_prop_set_bit(DEVICE(cpus[i]), "start-powered-off",
+                          i != 0 || mms->link);
         if (i == 0 && ms->kernel_filename) {
             qdev_prop_set_uint32(DEVICE(cpus[i]), "exec-start-addr",
                                  mdm9607_load_image(ms));
         }
         hex_subsys_add_cpu(hms, DEVICE(cpus[i]));
     }
-    if (ms->kernel_filename) {
+    if (ms->kernel_filename && !mms->link) {
         mdm9607_init_smem(mms);
     }
     hex_subsys_realize_cluster(hms);
@@ -648,8 +704,38 @@ static void mdm9607_set_smd_channels(Object *obj, const char *value,
     mms->smd_channels = g_strdup(value);
 }
 
+static char *mdm9607_get_link_chardev(Object *obj, Error **errp)
+{
+    return g_strdup(MDM9607_MACHINE(obj)->link_chardev);
+}
+
+static void mdm9607_set_link_chardev(Object *obj, const char *value,
+                                     Error **errp)
+{
+    Mdm9607MachineState *s = MDM9607_MACHINE(obj);
+
+    g_free(s->link_chardev);
+    s->link_chardev = g_strdup(value);
+}
+
+static char *mdm9607_get_link_control(Object *obj, Error **errp)
+{
+    return g_strdup(MDM9607_MACHINE(obj)->link_control);
+}
+
+static void mdm9607_set_link_control(Object *obj, const char *value,
+                                     Error **errp)
+{
+    Mdm9607MachineState *s = MDM9607_MACHINE(obj);
+
+    g_free(s->link_control);
+    s->link_control = g_strdup(value);
+}
+
 static void mdm9607_finalize(Object *obj)
 {
+    g_free(MDM9607_MACHINE(obj)->link_chardev);
+    g_free(MDM9607_MACHINE(obj)->link_control);
     g_free(MDM9607_MACHINE(obj)->smd_channels);
 }
 
@@ -661,6 +747,7 @@ static void mdm9607_class_init(ObjectClass *oc, const void *data)
     mc->init = mdm9607_init;
     mc->default_cpu_type = TYPE_HEXAGON_CPU_V55;
     mc->default_ram_size = 256 * MiB;
+    mc->default_ram_id = "mdm9607.ram";
     mc->min_cpus = MDM9607_THREADS;
     mc->max_cpus = MDM9607_THREADS;
     mc->default_cpus = MDM9607_THREADS;
@@ -674,6 +761,16 @@ static void mdm9607_class_init(ObjectClass *oc, const void *data)
                                   mdm9607_set_smd_channels);
     object_class_property_set_description(oc, "smd-channels",
         "Shared memory channels to connect to the serial ports, separated by ':'");
+    object_class_property_add_str(oc, "link-chardev",
+                                  mdm9607_get_link_chardev,
+                                  mdm9607_set_link_chardev);
+    object_class_property_set_description(oc, "link-chardev",
+        "Character device that connects this machine to the application processor's");
+    object_class_property_add_str(oc, "link-control",
+                                  mdm9607_get_link_control,
+                                  mdm9607_set_link_control);
+    object_class_property_set_description(oc, "link-control",
+        "Shared memory backend for the state of the link");
 }
 
 static const TypeInfo mdm9607_types[] = {

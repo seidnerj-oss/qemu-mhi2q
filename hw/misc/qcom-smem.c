@@ -362,6 +362,11 @@ static uint32_t smem_init_rpm_channels(hwaddr base, SmemHeader *h)
     return SMEM_HEAP_START + sizeof(*smd);
 }
 
+hwaddr qcom_smem_info_addr(hwaddr base, uint32_t size)
+{
+    return base + size - SMEM_INFO_PAGE_SIZE + SMEM_INFO_OFFSET;
+}
+
 hwaddr qcom_smem_init(hwaddr base, uint32_t size, const QcomSmemItem *items,
                       unsigned int count)
 {
@@ -371,7 +376,7 @@ hwaddr qcom_smem_init(hwaddr base, uint32_t size, const QcomSmemItem *items,
         cpu_to_le32(size),
         cpu_to_le32(base),
     };
-    hwaddr info_addr = base + size - SMEM_INFO_PAGE_SIZE + SMEM_INFO_OFFSET;
+    hwaddr info_addr = qcom_smem_info_addr(base, size);
     uint32_t free_offset;
 
     QEMU_BUILD_BUG_ON(sizeof(SmemHeader) != 0x20d0);

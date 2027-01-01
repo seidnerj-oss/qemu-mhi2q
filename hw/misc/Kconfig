@@ -359,6 +359,9 @@ config QCOM_CRYPTO
 config QCOM_SMEM
     bool
 
+config QCOM_PROC_LINK
+    bool
+
 config QCOM_SMD_PEER
     bool
 
