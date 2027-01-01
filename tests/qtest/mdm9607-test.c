@@ -581,6 +581,250 @@ static void test_rpm_requests(void)
     qtest_quit(qts);
 }
 
+/* Offsets in one half of a channel with byte-sized flags */
+enum { PEER_STATE = 0, PEER_DSR = 4, PEER_CTS = 5, PEER_CD = 6,
+       PEER_HEAD_MOVED = 8, PEER_TAIL_MOVED = 9, PEER_STATE_CHANGED = 10,
+       PEER_TAIL = 12, PEER_HEAD = 16, PEER_HALF = 20 };
+
+#define PEER_CID        5
+#define PEER_FIFO_SIZE  64
+#define PEER_INFO       (SMEM_BASE + 0x80000)
+#define PEER_GUEST      (PEER_INFO + PEER_HALF)
+#define PEER_TX         (PEER_INFO + 0x100)     /* to the guest */
+#define PEER_RX         (PEER_TX + PEER_FIFO_SIZE)
+#define PEER_DOORBELL   0x10
+#define PEER_LINE       (1 << 4)                /* line 36 */
+
+static void peer_add_item(QTestState *qts, int item, uint32_t addr,
+                          uint32_t size)
+{
+    uint32_t entry = SMEM_BASE + 0xd0 + item * 16;
+
+    qtest_writel(qts, entry + 4, addr - SMEM_BASE);
+    qtest_writel(qts, entry + 8, size);
+    qtest_writel(qts, entry, 1);
+}
+
+/* Create a channel as the guest does, with its half about to open. */
+static void peer_add_channel(QTestState *qts, const char *name, uint32_t flags)
+{
+    uint32_t entry = smem_item(qts, 13, 64 * 32) + PEER_CID * 32;
+
+    qtest_memset(qts, PEER_INFO, 0, 0x100 + 2 * PEER_FIFO_SIZE);
+    peer_add_item(qts, 14 + PEER_CID, PEER_INFO, 2 * PEER_HALF);
+    peer_add_item(qts, 338 + PEER_CID, PEER_TX, 2 * PEER_FIFO_SIZE);
+    qtest_memwrite(qts, entry, name, strlen(name) + 1);
+    qtest_writel(qts, entry + 20, PEER_CID);
+    qtest_writel(qts, entry + 24, flags);
+    qtest_writel(qts, entry + 28, 1);
+    qtest_writel(qts, PEER_GUEST + PEER_STATE, 1);
+    qtest_writeb(qts, PEER_GUEST + PEER_STATE_CHANGED, 1);
+}
+
+/* Returns whether the line was raised since the last call. */
+static bool peer_line(QTestState *qts)
+{
+    bool raised = qtest_readl(qts, L2VIC_PENDING1) & PEER_LINE;
+
+    qtest_writel(qts, L2VIC_PENDING1, 0);
+    return raised;
+}
+
+static bool peer_ring(QTestState *qts)
+{
+    peer_line(qts);
+    qtest_writel(qts, IPC_REG, PEER_DOORBELL);
+    return peer_line(qts);
+}
+
+/* Send text from the guest and check that it arrives. */
+static void peer_guest_sends(QTestState *qts, int fd, const char *text)
+{
+    uint32_t head = qtest_readl(qts, PEER_GUEST + PEER_HEAD);
+    size_t len = strlen(text), got = 0;
+    char buf[PEER_FIFO_SIZE];
+
+    for (size_t i = 0; i < len; i++) {
+        qtest_writeb(qts, PEER_RX + (head + i) % PEER_FIFO_SIZE, text[i]);
+    }
+    head = (head + len) % PEER_FIFO_SIZE;
+    qtest_writel(qts, PEER_GUEST + PEER_HEAD, head);
+    qtest_writeb(qts, PEER_GUEST + PEER_HEAD_MOVED, 1);
+    qtest_writeb(qts, PEER_INFO + PEER_TAIL_MOVED, 0);
+    g_assert_true(peer_ring(qts));
+    g_assert_cmpuint(qtest_readl(qts, PEER_GUEST + PEER_TAIL), ==, head);
+    g_assert_cmpuint(qtest_readb(qts, PEER_GUEST + PEER_HEAD_MOVED), ==, 0);
+    g_assert_cmpuint(qtest_readb(qts, PEER_INFO + PEER_TAIL_MOVED), ==, 1);
+    while (got < len) {
+        ssize_t n = read(fd, buf + got, len - got);
+
+        g_assert_cmpint(n, >, 0);
+        got += n;
+    }
+    g_assert_cmpmem(buf, got, text, len);
+}
+
+/* Wait until the guest has this many bytes to read. */
+static void peer_wait_used(QTestState *qts, uint32_t used)
+{
+    uint32_t head, tail = qtest_readl(qts, PEER_INFO + PEER_TAIL);
+
+    head = (tail + used) % PEER_FIFO_SIZE;
+    for (int i = 0; i < 1000; i++) {
+        if (qtest_readl(qts, PEER_INFO + PEER_HEAD) == head) {
+            break;
+        }
+        g_usleep(1000);
+    }
+    g_assert_cmpuint(qtest_readl(qts, PEER_INFO + PEER_HEAD), ==, head);
+    g_assert_cmpuint(qtest_readb(qts, PEER_INFO + PEER_HEAD_MOVED), ==, 1);
+}
+
+static void peer_guest_reads(QTestState *qts, const char *want, size_t len)
+{
+    uint32_t tail = qtest_readl(qts, PEER_INFO + PEER_TAIL);
+
+    for (size_t i = 0; i < len; i++) {
+        g_assert_cmphex(qtest_readb(qts, PEER_TX + (tail + i) % PEER_FIFO_SIZE),
+                        ==, want[i]);
+    }
+    qtest_writeb(qts, PEER_INFO + PEER_HEAD_MOVED, 0);
+    qtest_writel(qts, PEER_INFO + PEER_TAIL, (tail + len) % PEER_FIFO_SIZE);
+    qtest_writeb(qts, PEER_GUEST + PEER_TAIL_MOVED, 1);
+}
+
+static QTestState *peer_init(int *fd)
+{
+    g_autofree char *kernel = create_kernel(nop, ARRAY_SIZE(nop));
+    g_autofree char *args = g_strdup_printf("-machine mdm9607-modem,"
+                                            "smd-channels=TEST:SECOND "
+                                            "-serial null -kernel %s",
+                                            kernel);
+    QTestState *qts = qtest_init_with_serial(args, fd);
+
+    unlink(kernel);
+    qtest_writel(qts, L2VIC_TYPE1, PEER_LINE);
+    return qts;
+}
+
+/* The far end of a channel opens with the guest and passes data on. */
+static void test_smd_peer(void)
+{
+    char text[100];
+    QTestState *qts;
+    size_t unread;
+    bool full;
+    int fd;
+
+    qts = peer_init(&fd);
+    /* No such channel yet */
+    g_assert_false(peer_ring(qts));
+    peer_add_channel(qts, "TEST", 1 << 8);
+    g_assert_cmpuint(qtest_readl(qts, PEER_INFO + PEER_STATE), ==, 0);
+
+    /* Left over from an earlier use */
+    qtest_writel(qts, PEER_INFO + PEER_HEAD, 7);
+    qtest_writel(qts, PEER_INFO + PEER_TAIL, 3);
+    /* Only its own doorbell counts. */
+    qtest_writel(qts, IPC_REG, 0xffffffef);
+    g_assert_cmpuint(qtest_readl(qts, PEER_INFO + PEER_STATE), ==, 0);
+    g_assert_true(peer_ring(qts));
+    g_assert_cmpuint(qtest_readl(qts, PEER_INFO + PEER_STATE), ==, 2);
+    g_assert_cmpuint(qtest_readb(qts, PEER_INFO + PEER_DSR), ==, 1);
+    g_assert_cmpuint(qtest_readb(qts, PEER_INFO + PEER_CTS), ==, 1);
+    g_assert_cmpuint(qtest_readb(qts, PEER_INFO + PEER_CD), ==, 1);
+    g_assert_cmpuint(qtest_readb(qts, PEER_INFO + PEER_STATE_CHANGED), ==, 1);
+    g_assert_cmpuint(qtest_readb(qts, PEER_GUEST + PEER_STATE_CHANGED), ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, PEER_INFO + PEER_HEAD), ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, PEER_INFO + PEER_TAIL), ==, 0);
+
+    /* Input waits until the guest has opened its half too. */
+    for (int i = 0; i < sizeof(text); i++) {
+        text[i] = 'a' + i % 26;
+    }
+    g_assert_cmpint(write(fd, text, sizeof(text)), ==, sizeof(text));
+    g_usleep(50 * 1000);
+    g_assert_cmpuint(qtest_readl(qts, PEER_INFO + PEER_HEAD), ==, 0);
+    peer_line(qts);
+    qtest_writel(qts, PEER_GUEST + PEER_STATE, 2);
+    qtest_writel(qts, IPC_REG, PEER_DOORBELL);
+
+    /* One byte of the FIFO stays free; the rest follows when there is room. */
+    peer_wait_used(qts, PEER_FIFO_SIZE - 1);
+    g_assert_true(peer_line(qts));
+    peer_guest_reads(qts, text, 40);
+    peer_ring(qts);
+    g_assert_cmpuint(qtest_readb(qts, PEER_GUEST + PEER_TAIL_MOVED), ==, 0);
+    peer_wait_used(qts, 60);
+    peer_guest_reads(qts, text + 40, 60);
+
+    /* Often enough to wrap around */
+    for (int i = 0; i < 20; i++) {
+        peer_guest_sends(qts, fd, "From the guest\r\n");
+    }
+    g_assert_false(peer_ring(qts));
+
+    /* What nobody reads stays in the FIFO, and follows later. */
+    unread = 0;
+    do {
+        uint32_t head = qtest_readl(qts, PEER_GUEST + PEER_HEAD);
+
+        qtest_memset(qts, PEER_RX, 'x', PEER_FIFO_SIZE);
+        head = (head + 50) % PEER_FIFO_SIZE;
+        qtest_writel(qts, PEER_GUEST + PEER_HEAD, head);
+        unread += 50;
+        peer_ring(qts);
+        full = qtest_readl(qts, PEER_GUEST + PEER_TAIL) != head;
+    } while (!full && unread < 16 * 1024 * 1024);
+    g_assert_true(full);
+    while (unread) {
+        ssize_t n = read(fd, text, MIN(unread, sizeof(text)));
+
+        g_assert_cmpint(n, >, 0);
+        unread -= n;
+    }
+    g_assert_cmpuint(qtest_readl(qts, PEER_GUEST + PEER_TAIL), ==,
+                     qtest_readl(qts, PEER_GUEST + PEER_HEAD));
+    peer_ring(qts);
+
+    /* It closes with the guest. */
+    qtest_writel(qts, PEER_GUEST + PEER_STATE, 0);
+    g_assert_true(peer_ring(qts));
+    g_assert_cmpuint(qtest_readl(qts, PEER_INFO + PEER_STATE), ==, 0);
+    g_assert_cmpuint(qtest_readb(qts, PEER_INFO + PEER_DSR), ==, 0);
+    g_assert_false(peer_ring(qts));
+    close(fd);
+    qtest_quit(qts);
+}
+
+/* The named channels open, whether they carry packets or not, and no others. */
+static void test_smd_peer_other(void)
+{
+    static const struct {
+        const char *name;
+        uint32_t flags;
+    } other[] = {
+        { "TEST2", 1 << 8 }, { "TES", 1 << 8 }, { "TEST", 1 << 8 | 16 },
+    }, named[] = {
+        { "TEST", 1 << 9 }, { "SECOND", 1 << 8 },
+    };
+    int fd;
+    QTestState *qts = peer_init(&fd);
+
+    for (int i = 0; i < ARRAY_SIZE(other); i++) {
+        peer_add_channel(qts, other[i].name, other[i].flags);
+        g_assert_false(peer_ring(qts));
+        g_assert_cmpuint(qtest_readl(qts, PEER_INFO + PEER_STATE), ==, 0);
+    }
+    for (int i = 0; i < ARRAY_SIZE(named); i++) {
+        peer_add_channel(qts, named[i].name, named[i].flags);
+        g_assert_true(peer_ring(qts));
+        g_assert_cmpuint(qtest_readl(qts, PEER_INFO + PEER_STATE), ==, 2);
+    }
+    close(fd);
+    qtest_quit(qts);
+}
+
 /*
  * The guest takes interrupts from the L2VIC on CPU interrupt 31.  It counts
  * them at INT_COUNT and stores the last VID behind that.
@@ -731,6 +975,8 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/partitions", test_partitions);
     qtest_add_func("/mdm9607/rpm-channel", test_rpm_channel);
     qtest_add_func("/mdm9607/rpm-requests", test_rpm_requests);
+    qtest_add_func("/mdm9607/smd-peer", test_smd_peer);
+    qtest_add_func("/mdm9607/smd-peer-other", test_smd_peer_other);
     qtest_add_func("/mdm9607/interrupt", test_interrupt);
     qtest_add_func("/mdm9607/no-shared-memory", test_no_shared_memory);
     qtest_start("-machine mdm9607-modem");

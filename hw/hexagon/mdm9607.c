@@ -29,11 +29,13 @@
 #include "hw/hexagon/hex-subsys.h"
 #include "hw/hexagon/hexagon.h"
 #include "hw/misc/qcom-crypto.h"
+#include "hw/misc/qcom-smd-peer.h"
 #include "hw/misc/qcom-spmi-pmic-arb.h"
 #include "system/address-spaces.h"
 #include "system/blockdev.h"
 #include "qemu/timer.h"
 #include "system/reset.h"
+#include "system/system.h"
 
 #include "machine_cfg_v55_mdm9607.h.inc"
 #include "trace.h"
@@ -43,6 +45,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(Mdm9607MachineState, MDM9607_MACHINE)
 
 /* Hardware threads: fixed, the guest kernel is configured for this number. */
 #define MDM9607_THREADS 3
+/* At most this many channels can be connected to serial ports. */
+#define MDM9607_SMD_PEERS 8
 
 struct Mdm9607MachineState {
     HexagonCommonMachineState parent_obj;
@@ -51,6 +55,8 @@ struct Mdm9607MachineState {
     MemoryRegion prng;
     MemoryRegion ipc;
     qemu_irq rpm_irq;
+    char *smd_channels;         /* to connect to serial ports, or NULL */
+    qemu_irq apps_doorbell[MDM9607_SMD_PEERS]; /* of the peers on them */
     MemoryRegion stub;
     GHashTable *stub_words;
     qemu_irq radio_irq;
@@ -540,7 +546,9 @@ static const char rpm_resources[][5] = {
 #define IPC_BASE                0x04105000
 #define IPC_SIZE                0x4
 #define IPC_RPM                 BIT(0)
+#define IPC_APPS_SMD            BIT(4)
 #define RPM_L2VIC_IRQ           32
+#define APPS_SMD_L2VIC_IRQ      36
 
 static uint32_t smd_ld(hwaddr addr)
 {
@@ -681,12 +689,21 @@ static uint64_t ipc_read(void *opaque, hwaddr addr, unsigned size)
 
 static void ipc_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
+    Mdm9607MachineState *mms = opaque;
+
     if (val & IPC_RPM) {
-        rpm_doorbell(opaque);
+        rpm_doorbell(mms);
+        val &= ~IPC_RPM;
     }
-    if (val & ~IPC_RPM) {
+    if (mms->apps_doorbell[0] && (val & IPC_APPS_SMD)) {
+        for (int i = 0; i < MDM9607_SMD_PEERS; i++) {
+            qemu_irq_pulse(mms->apps_doorbell[i]);
+        }
+        val &= ~IPC_APPS_SMD;
+    }
+    if (val) {
         qemu_log_mask(LOG_UNIMP, "mdm9607: interrupt to other processors: 0x%"
-                      PRIx64 "\n", val & ~IPC_RPM);
+                      PRIx64 "\n", val);
     }
 }
 
@@ -906,6 +923,29 @@ static void mdm9607_init_nand(Mdm9607MachineState *mms)
     mms->nand = QCOM_QPIC_NAND(nand);
 }
 
+/* Connect channels to the application processor to the serial ports. */
+static void mdm9607_init_smd_peers(Mdm9607MachineState *mms)
+{
+    HexagonCommonMachineState *hms = HEXAGON_COMMON_MACHINE(mms);
+    g_auto(GStrv) names = g_strsplit(mms->smd_channels, ":", -1);
+
+    if (g_strv_length(names) > MDM9607_SMD_PEERS) {
+        error_report("smd-channels: at most %d channels", MDM9607_SMD_PEERS);
+        exit(EXIT_FAILURE);
+    }
+    for (int i = 0; names[i]; i++) {
+        DeviceState *peer = qdev_new(TYPE_QCOM_SMD_PEER);
+
+        qdev_prop_set_uint64(peer, "smem-base", SMEM_BASE);
+        qdev_prop_set_string(peer, "channel", names[i]);
+        qdev_prop_set_chr(peer, "chardev", serial_hd(i));
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(peer), &error_fatal);
+        sysbus_connect_irq(SYS_BUS_DEVICE(peer), 0,
+                           qdev_get_gpio_in(hms->l2vic, APPS_SMD_L2VIC_IRQ));
+        mms->apps_doorbell[i] = qdev_get_gpio_in(peer, 0);
+    }
+}
+
 static void mdm9607_init(MachineState *ms)
 {
     Mdm9607MachineState *mms = MDM9607_MACHINE(ms);
@@ -953,6 +993,9 @@ static void mdm9607_init(MachineState *ms)
     sysbus_connect_irq(spmi, 0, qdev_get_gpio_in(hms->l2vic, SPMI_L2VIC_IRQ));
     mdm9607_init_nand(mms);
     mdm9607_init_crypto(hms);
+    if (mms->smd_channels) {
+        mdm9607_init_smd_peers(mms);
+    }
 
     for (int i = 0; i < MDM9607_THREADS; i++) {
         cpus[i] = HEXAGON_CPU(object_new(ms->cpu_type));
@@ -974,6 +1017,25 @@ static void mdm9607_init(MachineState *ms)
     }
 }
 
+static char *mdm9607_get_smd_channels(Object *obj, Error **errp)
+{
+    return g_strdup(MDM9607_MACHINE(obj)->smd_channels);
+}
+
+static void mdm9607_set_smd_channels(Object *obj, const char *value,
+                                     Error **errp)
+{
+    Mdm9607MachineState *mms = MDM9607_MACHINE(obj);
+
+    g_free(mms->smd_channels);
+    mms->smd_channels = g_strdup(value);
+}
+
+static void mdm9607_finalize(Object *obj)
+{
+    g_free(MDM9607_MACHINE(obj)->smd_channels);
+}
+
 static void mdm9607_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -988,7 +1050,13 @@ static void mdm9607_class_init(ObjectClass *oc, const void *data)
     mc->no_parallel = 1;
     mc->no_floppy = 1;
     mc->no_cdrom = 1;
-    mc->no_serial = 1;
+    mc->no_serial = 1;          /* by default */
+
+    object_class_property_add_str(oc, "smd-channels",
+                                  mdm9607_get_smd_channels,
+                                  mdm9607_set_smd_channels);
+    object_class_property_set_description(oc, "smd-channels",
+        "Shared memory channels to connect to the serial ports, separated by ':'");
 }
 
 static const TypeInfo mdm9607_types[] = {
@@ -996,6 +1064,7 @@ static const TypeInfo mdm9607_types[] = {
         .name = TYPE_MDM9607_MACHINE,
         .parent = TYPE_HEXAGON_COMMON_MACHINE,
         .instance_size = sizeof(Mdm9607MachineState),
+        .instance_finalize = mdm9607_finalize,
         .class_init = mdm9607_class_init,
     },
 };

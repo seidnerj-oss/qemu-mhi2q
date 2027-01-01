@@ -56,6 +56,20 @@ it. Requests for regulators, clocks and bus bandwidth are acknowledged there but
 change nothing; ``-d unimp`` lists the requests that get no answer. No other
 processor is modeled.
 
+The modem offers its services to the application processor on channels in shared
+memory. To talk to them, name up to eight channels, separated by colons, and give
+the machine a serial port for each, in the same order::
+
+  $ qemu-system-hexagon -M mdm9607-modem,smd-channels=DS:IPCRTR \
+      -kernel modem.elf -serial unix:at.sock,server=on,wait=off \
+      -serial unix:router.sock,server=on,wait=off
+
+The machine then opens the application processor's half of a channel when the
+modem opens its own, and passes the data on unchanged. On a channel that carries
+packets, such as the one of the IPC router, each packet has the 20-byte header
+that it has in shared memory: its length as a little-endian 32-bit number, and 16
+bytes that are not used. The modem finds all other channels closed.
+
 The modem has a small processor of its own that controls the radio. Guests load
 its program and wait until it runs. The machine does not emulate this processor
 and does not run that program. It only answers as the program would: that it has

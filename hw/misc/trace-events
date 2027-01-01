@@ -486,3 +486,7 @@ qcom_crypto_go(uint32_t encr, uint32_t auth, uint32_t encr_size, uint32_t auth_s
 
 # qcom-spmi-pmic-arb.c
 qcom_spmi_transaction(const char *dir, unsigned slave, unsigned reg, unsigned len, uint32_t data0, uint32_t data1) "%s slave %u reg 0x%04x len %u data 0x%08x 0x%08x"
+
+# qcom-smd-peer.c
+qcom_smd_peer_state(const char *channel, bool open) "%s open %d"
+qcom_smd_peer_data(const char *channel, const char *direction, uint32_t length) "%s %s the guest: %u bytes"
