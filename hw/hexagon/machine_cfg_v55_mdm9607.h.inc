@@ -11,6 +11,7 @@ static const struct hexagon_machine_config v55_mdm9607 = {
     .l2tcm_size =     0x00080000,
     .l2vic_base =     0x04110000,
     .l2vic_size =     0x00001000,
+    .l2vic_cpu_int =  31,
     .csr_base =       0x04120000,
     .qtmr_region =    0x04121000,
     .cfgtable = {

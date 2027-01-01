@@ -8,6 +8,7 @@
 
 #include "qemu/osdep.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "migration/vmstate.h"
 #include "qemu/log.h"
@@ -74,6 +75,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(HexL2VICState, HEX_L2VIC)
 typedef struct HexL2VICState {
     SysBusDevice parent_obj;
 
+    /* The CPU interrupt for VID group 0, the other groups follow */
+    uint32_t first_cpu_int;
+
     MemoryRegion iomem;
     MemoryRegion fast_iomem;
     /*
@@ -95,7 +99,7 @@ typedef struct HexL2VICState {
     /* 1 for edge-triggered, 0 for level-triggered */
     DECLARE_BITMAP32(int_type, L2VIC_INTERRUPT_MAX);
     DECLARE_BITMAP32(int_group_n[4], L2VIC_INTERRUPT_MAX);
-    qemu_irq irq[8];
+    qemu_irq irq[4];
 } HexL2VICState;
 
 typedef enum {
@@ -281,7 +285,7 @@ static bool l2vic_update(HexL2VICState *s, int irq)
         s->vid = irq;
         s->vid_group[vid] = irq;
 
-        qemu_irq_pulse(s->irq[vid + 2]);
+        qemu_irq_pulse(s->irq[vid]);
         trace_hex_l2vic_delivered(irq, vid);
         return true;
     }
@@ -466,8 +470,8 @@ static void l2vic_interface_clear_interrupt_impl(HexL2VicInterface *iface,
     const uint32_t size = L2VIC_INTERRUPT_MAX;
     const uint32_t active_irq = find_first_bit32(s->int_status, size);
 
-    /* VID group n is delivered on CPU interrupt n + 2 */
-    if (active_irq != size && (mask & BIT(get_vid(s, active_irq) + 2))) {
+    if (active_irq != size &&
+        extract64(mask, s->first_cpu_int + get_vid(s, active_irq), 1)) {
         clear_bit32(active_irq, s->int_status);
     }
     l2vic_update_all(s);
@@ -512,7 +516,7 @@ static void l2vic_init(Object *obj)
 
     qdev_init_gpio_in(dev, l2vic_set_irq, L2VIC_INTERRUPT_MAX);
     qdev_init_gpio_in_named(dev, reset_irq_handler, "reset", 1);
-    for (i = 0; i < 8; i++) {
+    for (i = 0; i < ARRAY_SIZE(s->irq); i++) {
         sysbus_init_irq(sbd, &s->irq[i]);
     }
 }
@@ -542,12 +546,18 @@ static void l2vic_interface_class_init(ObjectClass *klass, const void *data)
     k->clear_interrupt = l2vic_interface_clear_interrupt_impl;
 }
 
+static const Property l2vic_properties[] = {
+    DEFINE_PROP_UINT32("first-cpu-int", HexL2VICState, first_cpu_int,
+                       HEX_L2VIC_DEFAULT_CPU_INT),
+};
+
 static void l2vic_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
     ResettableClass *rc = RESETTABLE_CLASS(klass);
 
     dc->vmsd = &vmstate_l2vic;
+    device_class_set_props(dc, l2vic_properties);
     rc->phases.hold = l2vic_reset_hold;
 }
 

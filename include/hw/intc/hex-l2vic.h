@@ -11,6 +11,12 @@
 #include "qom/object.h"
 
 #define TYPE_HEX_L2VIC "hex-l2vic"
+
+/*
+ * VID group n is delivered on CPU interrupt n + 2, unless the "first-cpu-int"
+ * property moves the groups.
+ */
+#define HEX_L2VIC_DEFAULT_CPU_INT 2
 /*
  * L2VIC Interface for CPU/GlobalReg interaction
  */

@@ -172,6 +172,11 @@ struct hexagon_machine_config {
     uint32_t l2vic_base;
     /* Size of L2VIC region */
     uint32_t l2vic_size;
+    /*
+     * CPU interrupt for the first VID group of the L2VIC, 0 for the usual one
+     * (HEX_L2VIC_DEFAULT_CPU_INT)
+     */
+    uint32_t l2vic_cpu_int;
     /* QTimer csr base */
     uint32_t csr_base;
     uint32_t qtmr_region;

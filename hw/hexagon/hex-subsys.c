@@ -23,7 +23,8 @@
 #include "hw/core/sysbus.h"
 #include "system/address-spaces.h"
 
-#define HEX_L2VIC_CPU_IRQS 8
+/* One CPU interrupt for each VID group */
+#define HEX_L2VIC_CPU_IRQS 4
 
 /* Number of QTimer frames instantiated for every Hexagon machine. */
 #define HEX_QTIMER_NR_FRAMES 3
@@ -36,6 +37,9 @@ static DeviceState *l2vic_create(HexagonCommonMachineState *hms,
     DeviceState *l2vic = qdev_new(TYPE_HEX_L2VIC);
 
     object_property_add_child(OBJECT(hms), "l2vic", OBJECT(l2vic));
+    if (m_cfg->l2vic_cpu_int) {
+        qdev_prop_set_uint32(l2vic, "first-cpu-int", m_cfg->l2vic_cpu_int);
+    }
     sysbus_realize_and_unref(SYS_BUS_DEVICE(l2vic), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(l2vic), 0, m_cfg->l2vic_base);
     sysbus_mmio_map(SYS_BUS_DEVICE(l2vic), 1,
@@ -46,10 +50,14 @@ static DeviceState *l2vic_create(HexagonCommonMachineState *hms,
 
 static void l2vic_connect_cpu(DeviceState *l2vic, DeviceState *cpu)
 {
-    int i;
+    uint32_t first = object_property_get_uint(OBJECT(l2vic), "first-cpu-int",
+                                              &error_abort);
 
-    for (i = 0; i < HEX_L2VIC_CPU_IRQS; i++) {
-        sysbus_connect_irq(SYS_BUS_DEVICE(l2vic), i, qdev_get_gpio_in(cpu, i));
+    /* A group past the last CPU interrupt is not connected. */
+    for (int i = 0; i < HEX_L2VIC_CPU_IRQS && first + i < HEXAGON_CPU_IRQS;
+         i++) {
+        sysbus_connect_irq(SYS_BUS_DEVICE(l2vic), i,
+                           qdev_get_gpio_in(cpu, first + i));
     }
 }
 

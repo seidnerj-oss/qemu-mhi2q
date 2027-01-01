@@ -84,13 +84,15 @@ static void test_info_registers(void)
     g_assert_null(strstr(out, "Vector Registers"));
 }
 
-/* Write an ELF image with one word of code, enough for -kernel. */
-static char *create_kernel(void)
+static const uint32_t nop[] = { 0x7f00c000 };
+
+/* Write an ELF image with this code at the start of memory. */
+static char *create_kernel(const uint32_t *code, size_t words)
 {
     struct {
         Elf32_Ehdr eh;
         Elf32_Phdr ph;
-        uint32_t code;
+        uint32_t code[128];
     } elf = {
         .eh = {
             .e_ident = { ELFMAG0, ELFMAG1, ELFMAG2, ELFMAG3,
@@ -109,16 +111,20 @@ static char *create_kernel(void)
             .p_offset = cpu_to_le32(sizeof(Elf32_Ehdr) + sizeof(Elf32_Phdr)),
             .p_vaddr = cpu_to_le32(DDR_BASE),
             .p_paddr = cpu_to_le32(DDR_BASE),
-            .p_filesz = cpu_to_le32(4),
-            .p_memsz = cpu_to_le32(4),
+            .p_filesz = cpu_to_le32(sizeof(elf.code)),
+            .p_memsz = cpu_to_le32(sizeof(elf.code)),
             .p_flags = cpu_to_le32(PF_R | PF_X),
         },
-        .code = cpu_to_le32(0x7f00c000), /* nop */
     };
     GError *err = NULL;
     char *path;
-    int fd = g_file_open_tmp("mdm9607-XXXXXX.elf", &path, &err);
+    int fd;
 
+    g_assert_cmpuint(words, <=, ARRAY_SIZE(elf.code));
+    for (size_t i = 0; i < words; i++) {
+        elf.code[i] = cpu_to_le32(code[i]);
+    }
+    fd = g_file_open_tmp("mdm9607-XXXXXX.elf", &path, &err);
     g_assert_no_error(err);
     g_assert_cmpint(write(fd, &elf, sizeof(elf)), ==, sizeof(elf));
     close(fd);
@@ -128,7 +134,7 @@ static char *create_kernel(void)
 /* With a kernel, shared memory looks like the boot loader has run. */
 static void test_shared_memory(void)
 {
-    g_autofree char *kernel = create_kernel();
+    g_autofree char *kernel = create_kernel(nop, ARRAY_SIZE(nop));
     g_autofree char *args = g_strdup_printf("-machine mdm9607-modem "
                                             "-kernel %s", kernel);
     QTestState *qts = qtest_init(args);
@@ -178,7 +184,7 @@ static uint32_t smem_item(QTestState *qts, int item, uint32_t size)
 /* The channel to the power management processor waits for the guest. */
 static void test_rpm_channel(void)
 {
-    g_autofree char *kernel = create_kernel();
+    g_autofree char *kernel = create_kernel(nop, ARRAY_SIZE(nop));
     g_autofree char *args = g_strdup_printf("-machine mdm9607-modem "
                                             "-kernel %s", kernel);
     /* state, DSR, CTS, CD, RI, head, tail, state changed, block, tail, head */
@@ -220,6 +226,80 @@ static void test_rpm_channel(void)
     qtest_quit(qts);
 }
 
+/*
+ * The guest takes interrupts from the L2VIC on CPU interrupt 31.  It counts
+ * them at INT_COUNT and stores the last VID behind that.
+ */
+#define INT_COUNT       (DDR_BASE + 0x200)
+#define INT_VID         (DDR_BASE + 0x204)
+#define INT_MASK        (DDR_BASE + 0x208)
+#define INT_READY       (DDR_BASE + 0x20c)
+#define L2VIC_SOFT_INT1 0x04110484
+
+static const uint32_t int_guest[] = {
+    0x08004004, 0x7800c000,     /* r0 = ##0x80000100 */
+    0x00414400, 0x7800c001,     /* r1 = ##0x04110000, the L2VIC */
+    0x7800c062,                 /* r2 = #3, lines 32 and 33 */
+    0x6700c010,                 /* evb = r0 */
+    0xa181c2a1,                 /* memw(r1+#0x284) = r2, edge triggered */
+    0xa181c281,                 /* memw(r1+#0x204) = r2, enable */
+    0x07ff7fff, 0x7800c7e0,     /* r0 = ##0x7fffffff */
+    0x6700c00a,                 /* imask = r0 */
+    0x6e8ac000,                 /* r0 = imask */
+    0x08004008, 0x7800c001,     /* r1 = ##INT_COUNT */
+    0xa181c002,                 /* memw(r1+#8) = r0 */
+    0x6e92c000,                 /* r0 = syscfg */
+    0x8cc0c400,                 /* r0 = setbit(r0,#4), GIE */
+    0x6700c012,                 /* syscfg = r0 */
+    0x6e86c000,                 /* r0 = ssr */
+    0x8cc0d120,                 /* r0 = clrbit(r0,#17), EX */
+    0x8cc0d200,                 /* r0 = setbit(r0,#18), IE */
+    0x6700c006,                 /* ssr = r0 */
+    0x57c0c002,                 /* isync */
+    0xa181c203,                 /* memw(r1+#12) = r2 */
+    0x5800c000,                 /* jump to itself */
+    /* handler, at 0x64 */
+    0x6e95c003,                 /* r3 = vid */
+    0xa181c301,                 /* memw(r1+#4) = r3 */
+    0x08004000, 0x7800c003,     /* r3 = ##0x80000000 */
+    0x6403c060,                 /* ciad(r3) */
+    0x9181c003,                 /* r3 = memw(r1+#0) */
+    0xb003c023,                 /* r3 = add(r3,#1) */
+    0xa181c300,                 /* memw(r1+#0) = r3 */
+    0x57e0c000,                 /* rte */
+    /* the vector of interrupt 31 */
+    [0x1bc / 4] = 0x59ffff54,   /* jump handler */
+};
+
+static void wait_for(QTestState *qts, uint32_t addr, uint32_t val)
+{
+    for (int i = 0; i < 1000 && qtest_readl(qts, addr) != val; i++) {
+        g_usleep(10 * 1000);
+    }
+    g_assert_cmphex(qtest_readl(qts, addr), ==, val);
+}
+
+static void test_interrupt(void)
+{
+    g_autofree char *kernel = create_kernel(int_guest, ARRAY_SIZE(int_guest));
+    g_autofree char *args = g_strdup_printf("-accel tcg -machine mdm9607-modem "
+                                            "-kernel %s", kernel);
+    QTestState *qts = qtest_init(args);
+
+    unlink(kernel);
+    wait_for(qts, INT_READY, 3);
+    g_assert_cmphex(qtest_readl(qts, INT_MASK), ==, 0x7fffffff);
+    g_assert_cmphex(qtest_readl(qts, INT_COUNT), ==, 0);
+
+    /* The second one only arrives if the guest could complete the first. */
+    for (int i = 0; i < 2; i++) {
+        qtest_writel(qts, L2VIC_SOFT_INT1, 1 << i);
+        wait_for(qts, INT_COUNT, i + 1);
+        g_assert_cmpuint(qtest_readl(qts, INT_VID), ==, 32 + i);
+    }
+    qtest_quit(qts);
+}
+
 /* Without a kernel there was no boot loader. */
 static void test_no_shared_memory(void)
 {
@@ -239,6 +319,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/info-registers", test_info_registers);
     qtest_add_func("/mdm9607/shared-memory", test_shared_memory);
     qtest_add_func("/mdm9607/rpm-channel", test_rpm_channel);
+    qtest_add_func("/mdm9607/interrupt", test_interrupt);
     qtest_add_func("/mdm9607/no-shared-memory", test_no_shared_memory);
     qtest_start("-machine mdm9607-modem");
     ret = g_test_run();
