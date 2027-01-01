@@ -22,6 +22,7 @@
 #include "cpu.h"
 #include "elf.h"
 #include "hw/core/boards.h"
+#include "hw/core/irq.h"
 #include "hw/core/loader.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/hexagon/hex-subsys.h"
@@ -31,6 +32,7 @@
 #include "system/reset.h"
 
 #include "machine_cfg_v55_mdm9607.h.inc"
+#include "trace.h"
 
 #define TYPE_MDM9607_MACHINE MACHINE_TYPE_NAME("mdm9607-modem")
 OBJECT_DECLARE_SIMPLE_TYPE(Mdm9607MachineState, MDM9607_MACHINE)
@@ -43,6 +45,8 @@ struct Mdm9607MachineState {
 
     MemoryRegion tcm;
     MemoryRegion prng;
+    MemoryRegion ipc;
+    qemu_irq rpm_irq;
     MemoryRegion stub;
     GHashTable *stub_words;
 };
@@ -211,9 +215,9 @@ static const struct {
 #define SMEM_HEAP_START         0x21c8
 
 /*
- * The power management processor (RPM) is not modeled, but the guest waits
- * until the RPM has made the channel for requests.  So create that channel in
- * shared memory, with the RPM's half about to open.  Nobody reads the requests.
+ * The power management processor (RPM).  The guest waits until the RPM has made
+ * the channel for requests, so create that channel in shared memory, with the
+ * RPM's half about to open.  Requests are acknowledged but change nothing.
  * See the "qcom,smd" driver of Linux for the structures.
  */
 #define SMEM_ITEM_SMD_TABLE     13
@@ -222,6 +226,7 @@ static const struct {
 #define SMD_EDGE_MODEM_RPM      16
 #define SMD_FLAG_PACKET         (1 << 9)
 #define SMD_STATE_OPENING       1
+#define SMD_STATE_OPENED        2
 #define SMD_RPM_FIFO_SIZE       1024
 
 typedef struct QEMU_PACKED SmdTableEntry {
@@ -252,6 +257,205 @@ typedef struct QEMU_PACKED SmdRpmItems {
     SmdHalf rpm;
     uint8_t fifo[2][SMD_RPM_FIFO_SIZE];
 } SmdRpmItems;
+
+/* Precedes the data of each packet in a FIFO */
+typedef struct QEMU_PACKED SmdPacketHeader {
+    uint32_t length;
+    uint32_t unused[4];
+} SmdPacketHeader;
+
+#define SMD_RPM_ADDR(field) \
+    (SMEM_BASE + SMEM_HEAP_START + offsetof(SmdRpmItems, field))
+
+/* See the "qcom,smd-rpm" driver of Linux. */
+#define RPM_SERVICE_REQUEST     0x00716572 /* "req" */
+#define RPM_MSG_ID              0x2367736d /* "msg#" */
+#define RPM_SET_SLEEP           1
+
+typedef struct QEMU_PACKED RpmRequest {
+    uint32_t service;
+    uint32_t length;        /* of what follows */
+    uint32_t msg_id;
+    uint32_t set;
+    uint32_t type;
+    uint32_t id;
+    uint32_t data_length;
+} RpmRequest;
+
+typedef struct QEMU_PACKED RpmReply {
+    uint32_t service;
+    uint32_t length;        /* of what follows */
+    uint32_t key;
+    uint32_t key_length;
+    uint32_t msg_id;
+} RpmReply;
+
+/* Regulators, clocks and bus ports, by the names that Linux uses */
+static const char rpm_resources[][5] = {
+    "smpa", "ldoa", "clk0", "clk1", "clk2", "clka", "qpic", "bmas", "bslv",
+};
+
+/* The processor-to-processor interrupt register: one bit for each receiver */
+#define IPC_BASE                0x04105000
+#define IPC_SIZE                0x4
+#define IPC_RPM                 BIT(0)
+#define RPM_L2VIC_IRQ           32
+
+static uint32_t smd_ld(hwaddr addr)
+{
+    return address_space_ldl_le(&address_space_memory, addr,
+                                MEMTXATTRS_UNSPECIFIED, NULL);
+}
+
+static void smd_st(hwaddr addr, uint32_t val)
+{
+    address_space_stl_le(&address_space_memory, addr, val,
+                         MEMTXATTRS_UNSPECIFIED, NULL);
+}
+
+/* Copy between @buf and a FIFO, which wraps around at its end. */
+static void smd_fifo_rw(hwaddr fifo, uint32_t pos, void *buf, uint32_t len,
+                        bool is_write)
+{
+    pos %= SMD_RPM_FIFO_SIZE;
+    while (len) {
+        uint32_t n = MIN(len, SMD_RPM_FIFO_SIZE - pos);
+
+        address_space_rw(&address_space_memory, fifo + pos,
+                         MEMTXATTRS_UNSPECIFIED, buf, n, is_write);
+        buf += n;
+        len -= n;
+        pos = 0;
+    }
+}
+
+static bool rpm_request_is_known(const RpmRequest *req, uint32_t length)
+{
+    if (length < sizeof(*req) ||
+        le32_to_cpu(req->service) != RPM_SERVICE_REQUEST ||
+        le32_to_cpu(req->length) != length - offsetof(RpmRequest, msg_id) ||
+        le32_to_cpu(req->data_length) != length - sizeof(*req) ||
+        le32_to_cpu(req->set) > RPM_SET_SLEEP) {
+        return false;
+    }
+    for (int i = 0; i < ARRAY_SIZE(rpm_resources); i++) {
+        if (!memcmp(&req->type, rpm_resources[i], sizeof(req->type))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Take one request and reply to it.  Returns false if there is none. */
+static bool rpm_receive(void)
+{
+    uint32_t tail = smd_ld(SMD_RPM_ADDR(modem.tail)) % SMD_RPM_FIFO_SIZE;
+    uint32_t used = (smd_ld(SMD_RPM_ADDR(modem.head)) - tail) %
+                    SMD_RPM_FIFO_SIZE;
+    uint32_t head = smd_ld(SMD_RPM_ADDR(rpm.head)) % SMD_RPM_FIFO_SIZE;
+    uint32_t room = (smd_ld(SMD_RPM_ADDR(rpm.tail)) - head - 1) %
+                    SMD_RPM_FIFO_SIZE;
+    struct QEMU_PACKED {
+        SmdPacketHeader h;
+        RpmReply r;
+    } reply = {
+        .h.length = cpu_to_le32(sizeof(RpmReply)),
+        .r = {
+            .service = cpu_to_le32(RPM_SERVICE_REQUEST),
+            .length = cpu_to_le32(sizeof(RpmReply) - offsetof(RpmReply, key)),
+            .key = cpu_to_le32(RPM_MSG_ID),
+            .key_length = cpu_to_le32(sizeof(reply.r.msg_id)),
+        },
+    };
+    SmdPacketHeader h;
+    RpmRequest req = {};
+    uint32_t length;
+    bool known;
+
+    /* Read the data only after the index that announces it. */
+    smp_rmb();
+    if (used < sizeof(h) || room < sizeof(reply)) {
+        return false;
+    }
+    smd_fifo_rw(SMD_RPM_ADDR(fifo[0]), tail, &h, sizeof(h), false);
+    length = le32_to_cpu(h.length);
+    if (length > used - sizeof(h)) {
+        return false;
+    }
+    smd_fifo_rw(SMD_RPM_ADDR(fifo[0]), tail + sizeof(h), &req,
+                MIN(length, sizeof(req)), false);
+    smd_st(SMD_RPM_ADDR(modem.tail),
+           (tail + sizeof(h) + length) % SMD_RPM_FIFO_SIZE);
+    smd_st(SMD_RPM_ADDR(rpm.tail_moved), 1);
+
+    known = rpm_request_is_known(&req, length);
+    trace_mdm9607_rpm_request(le32_to_cpu(req.msg_id), le32_to_cpu(req.set),
+                              le32_to_cpu(req.type), le32_to_cpu(req.id),
+                              length, known);
+    if (!known) {
+        qemu_log_mask(LOG_UNIMP, "mdm9607: no answer to RPM request: service 0x%"
+                      PRIx32 " set %" PRIu32 " type 0x%" PRIx32 " id %" PRIu32
+                      " length %" PRIu32 "\n", le32_to_cpu(req.service),
+                      le32_to_cpu(req.set), le32_to_cpu(req.type),
+                      le32_to_cpu(req.id), length);
+        return true;
+    }
+    reply.r.msg_id = req.msg_id;
+    smd_fifo_rw(SMD_RPM_ADDR(fifo[1]), head, &reply, sizeof(reply), true);
+    /* Write the index only after the data that it announces. */
+    smp_wmb();
+    smd_st(SMD_RPM_ADDR(rpm.head), (head + sizeof(reply)) % SMD_RPM_FIFO_SIZE);
+    smd_st(SMD_RPM_ADDR(rpm.head_moved), 1);
+    return true;
+}
+
+static void rpm_doorbell(Mdm9607MachineState *mms)
+{
+    bool notify = false;
+
+    if (smd_ld(SMD_RPM_ADDR(modem.state)) != SMD_STATE_OPENED) {
+        return;
+    }
+    if (smd_ld(SMD_RPM_ADDR(rpm.state)) != SMD_STATE_OPENED) {
+        smd_st(SMD_RPM_ADDR(rpm.state), SMD_STATE_OPENED);
+        smd_st(SMD_RPM_ADDR(rpm.state_changed), 1);
+        notify = true;
+    }
+    smd_st(SMD_RPM_ADDR(modem.state_changed), 0);
+    smd_st(SMD_RPM_ADDR(modem.head_moved), 0);
+    /* A request that arrives from now on sets the flag again. */
+    smp_mb();
+    while (rpm_receive()) {
+        notify = true;
+    }
+    if (notify) {
+        qemu_irq_pulse(mms->rpm_irq);
+    }
+}
+
+static uint64_t ipc_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return 0;
+}
+
+static void ipc_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    if (val & IPC_RPM) {
+        rpm_doorbell(opaque);
+    }
+    if (val & ~IPC_RPM) {
+        qemu_log_mask(LOG_UNIMP, "mdm9607: interrupt to other processors: 0x%"
+                      PRIx64 "\n", val & ~IPC_RPM);
+    }
+}
+
+static const MemoryRegionOps ipc_ops = {
+    .read = ipc_read,
+    .write = ipc_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 4,
+    .valid.max_access_size = 4,
+};
 
 static void smem_add_item(SmemHeader *h, int item, uint32_t offset,
                           uint32_t size)
@@ -367,6 +571,11 @@ static void mdm9607_init(MachineState *ms)
     memory_region_init_io(&mms->prng, OBJECT(ms), &prng_ops, mms,
                           "mdm9607.prng", PRNG_SIZE);
     memory_region_add_subregion(get_system_memory(), PRNG_BASE, &mms->prng);
+
+    mms->rpm_irq = qdev_get_gpio_in(hms->l2vic, RPM_L2VIC_IRQ);
+    memory_region_init_io(&mms->ipc, OBJECT(ms), &ipc_ops, mms,
+                          "mdm9607.ipc", IPC_SIZE);
+    memory_region_add_subregion(get_system_memory(), IPC_BASE, &mms->ipc);
 
     spmi = SYS_BUS_DEVICE(qdev_new(TYPE_QCOM_SPMI_PMIC_ARB));
     sysbus_realize_and_unref(spmi, &error_fatal);

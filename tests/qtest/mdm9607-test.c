@@ -226,6 +226,161 @@ static void test_rpm_channel(void)
     qtest_quit(qts);
 }
 
+/* One half of the channel, from the start of the item */
+enum { SMD_STATE = 0, SMD_HEAD_MOVED = 20, SMD_TAIL_MOVED = 24,
+       SMD_STATE_CHANGED = 28, SMD_TAIL = 36, SMD_HEAD = 40 };
+
+#define SMD_FIFO_SIZE   1024
+#define IPC_REG         0x04105000
+#define L2VIC_TYPE1     0x04110284
+#define L2VIC_PENDING1  0x04110504
+#define RPM_REQ         0x00716572 /* "req" */
+#define RPM_SMPA        0x61706d73 /* "smpa" */
+#define RPM_MSG_ID      0x2367736d /* "msg#" */
+
+typedef struct RpmChannel {
+    QTestState *qts;
+    uint32_t modem, rpm;            /* the halves */
+    uint32_t tx, rx;                /* the FIFOs, as the guest sees them */
+} RpmChannel;
+
+static uint32_t fifo_word(RpmChannel *c, uint32_t fifo, uint32_t pos)
+{
+    return qtest_readl(c->qts, fifo + pos % SMD_FIFO_SIZE);
+}
+
+/* Put a request with one setting of 4 bytes in the FIFO. */
+static void rpm_queue(RpmChannel *c, uint32_t service, uint32_t set,
+                      uint32_t type, uint32_t msg_id)
+{
+    const uint32_t words[] = {
+        40, 0, 0, 0, 0, service, 32, msg_id, set, type, 3, 12,
+        0x6e657773, 4, 1,
+    };
+    uint32_t head = qtest_readl(c->qts, c->modem + SMD_HEAD);
+
+    for (int i = 0; i < ARRAY_SIZE(words); i++) {
+        qtest_writel(c->qts, c->tx + (head + i * 4) % SMD_FIFO_SIZE, words[i]);
+    }
+    qtest_writel(c->qts, c->modem + SMD_HEAD,
+                 (head + sizeof(words)) % SMD_FIFO_SIZE);
+    qtest_writel(c->qts, c->modem + SMD_HEAD_MOVED, 1);
+}
+
+/* Ring the doorbell; returns whether the RPM raised its interrupt. */
+static bool rpm_ring(RpmChannel *c)
+{
+    qtest_writel(c->qts, L2VIC_PENDING1, 0);
+    g_assert_cmphex(qtest_readl(c->qts, L2VIC_PENDING1) & 1, ==, 0);
+    qtest_writel(c->qts, IPC_REG, 1);
+    return qtest_readl(c->qts, L2VIC_PENDING1) & 1;
+}
+
+/* Check and take one reply. */
+static void rpm_check_reply(RpmChannel *c, uint32_t msg_id)
+{
+    const uint32_t want[] = { 20, 0, 0, 0, 0, RPM_REQ, 12, RPM_MSG_ID, 4,
+                              msg_id };
+    uint32_t tail = qtest_readl(c->qts, c->rpm + SMD_TAIL);
+
+    for (int i = 0; i < ARRAY_SIZE(want); i++) {
+        g_assert_cmphex(fifo_word(c, c->rx, tail + i * 4), ==, want[i]);
+    }
+    qtest_writel(c->qts, c->rpm + SMD_TAIL,
+                 (tail + sizeof(want)) % SMD_FIFO_SIZE);
+}
+
+static void rpm_check_empty(RpmChannel *c)
+{
+    g_assert_cmphex(qtest_readl(c->qts, c->rpm + SMD_HEAD), ==,
+                    qtest_readl(c->qts, c->rpm + SMD_TAIL));
+    g_assert_cmphex(qtest_readl(c->qts, c->modem + SMD_HEAD), ==,
+                    qtest_readl(c->qts, c->modem + SMD_TAIL));
+}
+
+/* The power management processor acknowledges requests. */
+static void test_rpm_requests(void)
+{
+    g_autofree char *kernel = create_kernel(nop, ARRAY_SIZE(nop));
+    g_autofree char *args = g_strdup_printf("-machine mdm9607-modem "
+                                            "-kernel %s", kernel);
+    QTestState *qts = qtest_init(args);
+    RpmChannel c = { .qts = qts };
+    uint32_t head, tail;
+
+    unlink(kernel);
+    c.modem = smem_item(qts, 14, 88);
+    c.rpm = c.modem + 44;
+    c.tx = smem_item(qts, 338, 2 * SMD_FIFO_SIZE);
+    c.rx = c.tx + SMD_FIFO_SIZE;
+    qtest_writel(qts, L2VIC_TYPE1, 1);
+
+    /* Nothing happens before the guest has opened its half. */
+    rpm_queue(&c, RPM_REQ, 0, RPM_SMPA, 1);
+    g_assert_false(rpm_ring(&c));
+    g_assert_cmpuint(qtest_readl(qts, c.rpm + SMD_STATE), ==, 1);
+    g_assert_cmpuint(qtest_readl(qts, c.rpm + SMD_HEAD), ==, 0);
+
+    qtest_writel(qts, c.rpm + SMD_STATE_CHANGED, 0);
+    qtest_writel(qts, c.modem + SMD_STATE, 2);
+    qtest_writel(qts, c.modem + SMD_STATE_CHANGED, 1);
+    g_assert_true(rpm_ring(&c));
+    g_assert_cmpuint(qtest_readl(qts, c.rpm + SMD_STATE), ==, 2);
+    g_assert_cmpuint(qtest_readl(qts, c.rpm + SMD_STATE_CHANGED), ==, 1);
+    g_assert_cmpuint(qtest_readl(qts, c.modem + SMD_STATE_CHANGED), ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, c.modem + SMD_HEAD_MOVED), ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, c.rpm + SMD_HEAD_MOVED), ==, 1);
+    g_assert_cmpuint(qtest_readl(qts, c.rpm + SMD_TAIL_MOVED), ==, 1);
+    rpm_check_reply(&c, 1);
+    rpm_check_empty(&c);
+    g_assert_false(rpm_ring(&c));
+
+    /* Several at once, often enough for both FIFOs to wrap around */
+    for (int i = 0; i < 20; i++) {
+        for (int j = 0; j < 3; j++) {
+            rpm_queue(&c, RPM_REQ, j & 1, RPM_SMPA, 0x12340000 + i * 3 + j);
+        }
+        g_assert_true(rpm_ring(&c));
+        for (int j = 0; j < 3; j++) {
+            rpm_check_reply(&c, 0x12340000 + i * 3 + j);
+        }
+        rpm_check_empty(&c);
+    }
+
+    /* Requests of an unknown kind are taken but get no answer. */
+    rpm_queue(&c, 0x00646172, 0, RPM_SMPA, 100);
+    rpm_queue(&c, RPM_REQ, 2, RPM_SMPA, 101);
+    rpm_queue(&c, RPM_REQ, 0, 0x21212121, 102);
+    rpm_queue(&c, RPM_REQ, 0, RPM_SMPA, 103);
+    g_assert_true(rpm_ring(&c));
+    rpm_check_reply(&c, 103);
+    rpm_check_empty(&c);
+
+    /* An incomplete request waits for the rest. */
+    tail = qtest_readl(qts, c.modem + SMD_HEAD);
+    rpm_queue(&c, RPM_REQ, 0, RPM_SMPA, 104);
+    head = qtest_readl(qts, c.modem + SMD_HEAD);
+    qtest_writel(qts, c.modem + SMD_HEAD, (tail + 24) % SMD_FIFO_SIZE);
+    g_assert_false(rpm_ring(&c));
+    g_assert_cmphex(qtest_readl(qts, c.modem + SMD_TAIL), ==, tail);
+    qtest_writel(qts, c.modem + SMD_HEAD, head);
+    g_assert_true(rpm_ring(&c));
+    rpm_check_reply(&c, 104);
+
+    /* So does a request while there is no room for the reply. */
+    for (int i = 0; i < 26; i++) {
+        rpm_queue(&c, RPM_REQ, 0, RPM_SMPA, 200 + i);
+        g_assert_cmpint(rpm_ring(&c), ==, i < 25);
+    }
+    for (int i = 0; i < 25; i++) {
+        rpm_check_reply(&c, 200 + i);
+    }
+    g_assert_true(rpm_ring(&c));
+    rpm_check_reply(&c, 225);
+    rpm_check_empty(&c);
+    qtest_quit(qts);
+}
+
 /*
  * The guest takes interrupts from the L2VIC on CPU interrupt 31.  It counts
  * them at INT_COUNT and stores the last VID behind that.
@@ -319,6 +474,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/info-registers", test_info_registers);
     qtest_add_func("/mdm9607/shared-memory", test_shared_memory);
     qtest_add_func("/mdm9607/rpm-channel", test_rpm_channel);
+    qtest_add_func("/mdm9607/rpm-requests", test_rpm_requests);
     qtest_add_func("/mdm9607/interrupt", test_interrupt);
     qtest_add_func("/mdm9607/no-shared-memory", test_no_shared_memory);
     qtest_start("-machine mdm9607-modem");

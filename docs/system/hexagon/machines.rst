@@ -51,5 +51,6 @@ in the source. Pass the guest as an ELF image with ``-kernel``. With
 ``-kernel``, the machine also prepares the shared memory that a boot loader
 would leave behind: a heap with its header, and the register that holds its
 address. The heap already has the channel to the power management processor,
-because the guest waits for it. No other processor is modeled, so nothing
-answers requests that the guest puts there.
+because the guest waits for it. Requests for regulators, clocks and bus
+bandwidth are acknowledged there but change nothing; ``-d unimp`` lists the
+requests that get no answer. No other processor is modeled.
