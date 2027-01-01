@@ -154,6 +154,7 @@ static const struct {
      * that their sequence fits.
      */
     { 0x04130004, 0x20000000 },
+    { 0x042f801c, 0x00000001 }, /* the satellite positioning block is off */
 };
 
 /*
@@ -189,6 +190,18 @@ static bool pll_is_on(uint32_t mode)
 #define SWITCH_REG              0x0418009c
 #define SWITCH_ON               BIT(0)
 #define SWITCH_IS_ON_SHIFT      16
+
+/*
+ * The power switch of the satellite positioning block.  Bit 0 turns the power
+ * off, bit 31 reports that it is on, and bits 30:27 hold the state of the
+ * switch.  See the "gdsc" power domains of Linux.  The state number for "on"
+ * is an assumption: guests wait for this one.
+ */
+#define GDSC_REG                0x042f801c
+#define GDSC_OFF                BIT(0)
+#define GDSC_STATUS_SHIFT       27
+#define GDSC_STATUS_LENGTH      5
+#define GDSC_STATUS_ON          (1 << 4 | 4)
 
 /*
  * Command registers of root clock generators, in ascending order.  They take a
@@ -327,6 +340,10 @@ static void stub_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     if (reg == SWITCH_REG) {
         w->val = deposit32(w->val, SWITCH_IS_ON_SHIFT, 1,
                            !!(w->val & SWITCH_ON));
+    }
+    if (reg == GDSC_REG) {
+        w->val = deposit32(w->val, GDSC_STATUS_SHIFT, GDSC_STATUS_LENGTH,
+                           w->val & GDSC_OFF ? 0 : GDSC_STATUS_ON);
     }
     if (reg == RADIO_FLAGS ||
         (reg == RADIO_SIGNAL && (val & RADIO_SIGNAL_MAILBOX))) {

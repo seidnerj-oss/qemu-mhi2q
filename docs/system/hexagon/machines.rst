@@ -85,6 +85,8 @@ only check them against a limit or a list of values that they know:
 - the revision of the DMA engines of the flash controller and the crypto engine,
   with four execution environments, and the number of their pipes
 - the ID of the flash chip
+- the number with which the power switch of the satellite positioning block
+  reports that it is on
 
 These are ordinary values that guests can see:
 

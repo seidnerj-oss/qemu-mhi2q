@@ -22,6 +22,7 @@
 #define SWITCH          0x0418009c
 #define CLK_BRANCH_FIRST 0x0418107c
 #define CLK_BRANCH_LAST 0x04181088
+#define GDSC_REG        0x042f801c
 #define RADIO_FLAGS     0x0430ffc0
 #define RADIO_REQUEST   0x0430ffc4
 #define RADIO_ACK       0x0430ffc8
@@ -155,6 +156,16 @@ static void test_clk_branch(void)
         writel(reg, 0);
         g_assert_cmphex(readl(reg), ==, 0x80000000);
     }
+}
+
+/* Guests wait until the switch reports its new state. */
+static void test_power_switch(void)
+{
+    g_assert_cmphex(readl(GDSC_REG), ==, 1);
+    writel(GDSC_REG, 0x003330e4);
+    g_assert_cmphex(readl(GDSC_REG), ==, 0xa03330e4);
+    writel(GDSC_REG, readl(GDSC_REG) | 1);
+    g_assert_cmphex(readl(GDSC_REG), ==, 0x003330e5);
 }
 
 /* Guests check that their sequence fits before they write it. */
@@ -684,6 +695,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/rcg", test_rcg);
     qtest_add_func("/mdm9607/switch", test_switch);
     qtest_add_func("/mdm9607/clk-branch", test_clk_branch);
+    qtest_add_func("/mdm9607/power-switch", test_power_switch);
     qtest_add_func("/mdm9607/radio-processor", test_radio_processor);
     qtest_add_func("/mdm9607/power-sequencer", test_power_sequencer);
     qtest_add_func("/mdm9607/info-registers", test_info_registers);
