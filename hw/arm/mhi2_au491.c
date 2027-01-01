@@ -26,6 +26,7 @@
 #include "qemu/bswap.h"
 #include "system/address-spaces.h"
 #include "qapi/error.h"
+#include "qapi/qapi-type-infos-common.h"
 #include "qapi/visitor.h"
 #include "qemu/error-report.h"
 #include "hw/core/boards.h"
@@ -396,6 +397,7 @@ static void au491_machine_init(MachineClass *mc)
         "Host directory with the libraries that stand in for the GPU and the "
         "cluster link, added to the boot file system in RAM");
     object_class_property_add(oc, "sdmmc-irq-delay-ns", "uint32",
+                              &uint32_type_info,
                               au491_get_irq_delay, au491_set_irq_delay,
                               NULL, (void *)offsetof(AU491MachineState,
                                                      sdmmc_irq_delay_ns));
@@ -403,6 +405,7 @@ static void au491_machine_init(MachineClass *mc)
         "Virtual ns between an SDMMC status bit and its interrupt "
         "(default 10000; 0 raises it inside the completing access)");
     object_class_property_add(oc, "snor-irq-delay-ns", "uint32",
+                              &uint32_type_info,
                               au491_get_irq_delay, au491_set_irq_delay,
                               NULL, (void *)offsetof(AU491MachineState,
                                                      snor_irq_delay_ns));

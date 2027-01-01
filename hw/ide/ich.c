@@ -103,11 +103,18 @@ static void pci_ich9_ahci_update_irq(void *opaque, int irq_num, int level)
     }
 }
 
-static void pci_ich9_reset(DeviceState *dev)
+static void pci_ich9_reset_hold(Object *obj, ResetType type)
 {
-    AHCIPCIState *d = ICH9_AHCI(dev);
+    AHCIPCIState *d = ICH9_AHCI(obj);
 
     ahci_reset(&d->ahci);
+}
+
+static bool pci_ich9_ahci_bus_master_enabled(AHCIState *s)
+{
+    AHCIPCIState *d = container_of(s, AHCIPCIState, ahci);
+
+    return PCI_DEVICE(d)->is_master;
 }
 
 static void pci_ich9_ahci_init(Object *obj)
@@ -117,6 +124,7 @@ static void pci_ich9_ahci_init(Object *obj)
     qemu_init_irq_child(obj, "update-irq", &d->irq,
                         pci_ich9_ahci_update_irq, d, 0);
     ahci_init(&d->ahci, DEVICE(obj));
+    d->ahci.bus_master_enabled = pci_ich9_ahci_bus_master_enabled;
     d->ahci.irq = &d->irq;
 }
 
@@ -188,7 +196,7 @@ static void ich_ahci_class_init(ObjectClass *klass, const void *data)
     k->revision = 0x02;
     k->class_id = PCI_CLASS_STORAGE_SATA;
     dc->vmsd = &vmstate_ich9_ahci;
-    device_class_set_legacy_reset(dc, pci_ich9_reset);
+    RESETTABLE_CLASS(klass)->phases.hold = pci_ich9_reset_hold;
     set_bit(DEVICE_CATEGORY_STORAGE, dc->categories);
 }
 
@@ -198,6 +206,7 @@ static const TypeInfo ich_ahci_info = {
     .instance_size = sizeof(AHCIPCIState),
     .instance_init = pci_ich9_ahci_init,
     .class_init    = ich_ahci_class_init,
+    .secure        = true,
     .interfaces = (const InterfaceInfo[]) {
         { INTERFACE_CONVENTIONAL_PCI_DEVICE },
         { },

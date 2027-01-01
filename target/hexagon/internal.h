@@ -24,11 +24,19 @@ int hexagon_gdb_read_register(CPUState *cpu, GByteArray *buf, int reg);
 int hexagon_gdb_write_register(CPUState *cpu, uint8_t *buf, int reg);
 int hexagon_hvx_gdb_read_register(CPUState *env, GByteArray *mem_buf, int n);
 int hexagon_hvx_gdb_write_register(CPUState *env, uint8_t *mem_buf, int n);
+int hexagon_hlx_gdb_read_register(CPUState *cs, GByteArray *mem_buf, int n);
+int hexagon_hlx_gdb_write_register(CPUState *cs, uint8_t *mem_buf, int n);
+#ifndef CONFIG_USER_ONLY
+int hexagon_sys_gdb_read_register(CPUState *cs, GByteArray *mem_buf, int n);
+int hexagon_sys_gdb_write_register(CPUState *cs, uint8_t *mem_buf, int n);
+#endif
 
 void hexagon_debug_vreg(CPUHexagonState *env, int regnum);
 void hexagon_debug_qreg(CPUHexagonState *env, int regnum);
 void hexagon_debug(CPUHexagonState *env);
 void hexagon_dump(CPUHexagonState *env, FILE *f, int flags);
+
+extern const struct SemihostingCPUOps hexagon_semihosting_ops;
 
 extern const char * const hexagon_regnames[TOTAL_PER_THREAD_REGS];
 #ifndef CONFIG_USER_ONLY
@@ -52,6 +60,14 @@ void G_NORETURN do_raise_exception(CPUHexagonState *env,
 
 #ifndef CONFIG_USER_ONLY
 extern const VMStateDescription vmstate_hexagon_cpu;
+int hexagon_cpu_write_elf32_note(WriteCoreDumpFunction f, CPUState *cs,
+                                 int cpuid, DumpState *s);
+void hexagon_get_dump_info(const CPUState *cs, ArchDumpInfo *info,
+                           const GuestPhysBlockList *guest_phys_blocks);
+size_t hexagon_get_note_size(const CPUState *cs, int class, int machine,
+                             int nr_cpus);
+bool hexagon_cpu_get_memory_mapping(CPUState *cs, MemoryMappingList *list,
+                                    Error **errp);
 #endif
 
 #endif

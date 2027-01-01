@@ -99,3 +99,7 @@ bcm2838_gic_set_irq(int irq, int level) "gic irq:%d lvl:%d"
 
 # apq8064.c
 apq8064_rpm_doorbell(uint64_t value, uint32_t ctx) "ipc 0x%" PRIx64 " req ctx 0x%x"
+
+# bcm2838_pcie.c
+bcm2838_pcie_host_read(unsigned int size, uint64_t offset, uint64_t value) "%u bytes @ 0x%04"PRIx64": 0x%016"PRIx64
+bcm2838_pcie_host_write(unsigned int size, uint64_t offset, uint64_t value) "%u bytes @ 0x%04"PRIx64": 0x%016"PRIx64

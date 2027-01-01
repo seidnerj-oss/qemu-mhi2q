@@ -23,6 +23,14 @@
 
 #define HAVE_ELF_HWCAP          1
 
+#include "target/hexagon/core-dump.h"
+
+#define HAVE_ELF_CORE_DUMP      1
+#define HAVE_ELF_CORE_EXTRA_NOTES 1
+#define elf_core_eflags(info)   ((info)->elf_flags)
+
+typedef HexagonUserRegs target_elf_gregset_t;
+
 enum {
     HWCAP_HEXAGON_ISA_MASK          = 0x7F,
     HWCAP_HEXAGON_ISA_V2            = 1,
@@ -43,6 +51,8 @@ enum {
     HWCAP_HEXAGON_ISA_V77           = 16,
     HWCAP_HEXAGON_ISA_V79           = 17,
     HWCAP_HEXAGON_ISA_V81           = 18,
+    HWCAP_HEXAGON_ISA_V83           = 19,
+    HWCAP_HEXAGON_ISA_V85           = 20,
     HWCAP_HEXAGON_HVX               = 1 << 7,
     HWCAP_HEXAGON_CABAC             = 1 << 8,
     HWCAP_HEXAGON_HVX_LENGTH_128B   = 1 << 9,

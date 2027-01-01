@@ -314,7 +314,6 @@ static void build_uart_device_aml(Aml *table, int index)
 {
     Aml *dev;
     Aml *crs;
-    Aml *pkg0, *pkg1, *pkg2;
     Aml *scope;
     uint32_t uart_irq;
     uint64_t base;
@@ -325,7 +324,6 @@ static void build_uart_device_aml(Aml *table, int index)
     dev = aml_device("COM%d", index);
     aml_append(dev, aml_name_decl("_HID", aml_string("PNP0501")));
     aml_append(dev, aml_name_decl("_UID", aml_int(index)));
-    aml_append(dev, aml_name_decl("_CCA", aml_int(1)));
     crs = aml_resource_template();
     aml_append(crs,
         aml_qword_memory(AML_POS_DECODE, AML_MIN_FIXED, AML_MAX_FIXED,
@@ -335,15 +333,6 @@ static void build_uart_device_aml(Aml *table, int index)
     aml_append(crs, aml_interrupt(AML_CONSUMER, AML_LEVEL, AML_ACTIVE_HIGH,
                                   AML_SHARED, &uart_irq, 1));
     aml_append(dev, aml_name_decl("_CRS", crs));
-    pkg0 = aml_package(0x2);
-    aml_append(pkg0, aml_int(0x05F5E100));
-    aml_append(pkg0, aml_string("clock-frenquency"));
-    pkg1 = aml_package(0x1);
-    aml_append(pkg1, pkg0);
-    pkg2 = aml_package(0x2);
-    aml_append(pkg2, aml_touuid("DAFFD814-6EBA-4D8C-8A91-BC9BBF4AA301"));
-    aml_append(pkg2, pkg1);
-    aml_append(dev, aml_name_decl("_DSD", pkg2));
     aml_append(scope, dev);
     aml_append(table, scope);
 }
@@ -354,6 +343,8 @@ build_la_ged_aml(Aml *dsdt, MachineState *machine)
     uint32_t event;
     LoongArchVirtMachineState *lvms = LOONGARCH_VIRT_MACHINE(machine);
     CPUHotplugFeatures opts;
+    Aml *scope;
+    uint32_t bsel;
 
     build_ged_aml(dsdt, "\\_SB."GED_DEVICE,
                   HOTPLUG_HANDLER(lvms->acpi_ged),
@@ -377,12 +368,42 @@ build_la_ged_aml(Aml *dsdt, MachineState *machine)
                        AML_GED_EVT_CPU_SCAN_METHOD, AML_SYSTEM_MEMORY);
     }
 
+    if (event & ACPI_GED_PCI_HOTPLUG_EVT) {
+        build_acpi_pci_hotplug(dsdt, AML_SYSTEM_MEMORY, VIRT_GED_PCIHP_ADDR);
+
+        scope = aml_scope("\\_SB.PCI0");
+        aml_append(scope, build_pci_bridge_edsm());
+        build_append_pci_bus_devices(scope, lvms->gpex.bus);
+        bsel = object_property_get_uint(OBJECT(lvms->gpex.bus),
+                                        ACPI_PCIHP_PROP_BSEL, &error_abort);
+        if (bsel != UINT32_MAX) {
+            build_append_pcihp_slots(scope, lvms->gpex.bus);
+        }
+
+        build_append_pcihp_resources(scope, VIRT_GED_PCIHP_ADDR,
+                                                 ACPI_PCIHP_SIZE);
+        build_append_notification_callback(scope, lvms->gpex.bus);
+        aml_append(dsdt, scope);
+    }
+
     acpi_dsdt_add_power_button(dsdt);
 }
 
-static void build_pci_device_aml(Aml *scope, LoongArchVirtMachineState *lvms)
+static void build_pci_device_aml(Aml *table, LoongArchVirtMachineState *lvms)
 {
+    bool acpi_pcihp;
+    Aml *scope;
+
+    /*
+     * Move PCI device to system bus scope since ACPI PCI hot plug event
+     * call _SB.PCI0.PCNT defined in PCI device table
+     */
+    scope = aml_scope("_SB");
+    acpi_pcihp = object_property_get_bool(OBJECT(lvms->acpi_ged),
+                                          ACPI_PM_PROP_ACPI_PCIHP_BRIDGE, NULL);
+    lvms->gpex.pci_native_hotplug = !acpi_pcihp;
     acpi_dsdt_add_gpex(scope, &lvms->gpex);
+    aml_append(table, scope);
 }
 
 static void build_flash_aml(Aml *scope, LoongArchVirtMachineState *lvms)

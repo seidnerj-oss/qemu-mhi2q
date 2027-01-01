@@ -36,6 +36,7 @@
 #include "hw/block/block.h"
 #include "hw/block/flash.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/resettable.h"
 #include "hw/core/qdev-properties-system.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
@@ -956,11 +957,11 @@ static void pflash_cfi02_realize(DeviceState *dev, Error **errp)
     pflash_cfi02_fill_cfi_table(pfl, nb_regions);
 }
 
-static void pflash_cfi02_reset(DeviceState *dev)
+static void pflash_cfi02_reset_hold(Object *obj, ResetType type)
 {
-    PFlashCFI02 *pfl = PFLASH_CFI02(dev);
+    PFlashCFI02 *pfl = PFLASH_CFI02(obj);
 
-    pflash_reset_state_machine(pfl);
+    pflash_mode_read_array(pfl);
 }
 
 static const Property pflash_cfi02_properties[] = {
@@ -997,9 +998,10 @@ static void pflash_cfi02_unrealize(DeviceState *dev)
 static void pflash_cfi02_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
+    ResettableClass *rc = RESETTABLE_CLASS(klass);
 
     dc->realize = pflash_cfi02_realize;
-    device_class_set_legacy_reset(dc, pflash_cfi02_reset);
+    rc->phases.hold = pflash_cfi02_reset_hold;
     dc->unrealize = pflash_cfi02_unrealize;
     device_class_set_props(dc, pflash_cfi02_properties);
     dc->vmsd = &vmstate_pflash;
@@ -1072,7 +1074,7 @@ static int pflash_post_load(void *opaque, int version_id)
 {
     PFlashCFI02 *pfl = opaque;
 
-    if (!pfl->ro) {
+    if (!pfl->ro && !pfl->vmstate) {
         pfl->vmstate = qemu_add_vm_change_state_handler(postload_update_cb, pfl);
     }
 

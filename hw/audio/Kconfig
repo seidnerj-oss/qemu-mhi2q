@@ -55,3 +55,6 @@ config VIRTIO_SND
 config TLV320DAC3100
     bool
     depends on I2C
+
+config HARMONY
+    bool

@@ -48,6 +48,9 @@ config VIRTIO_SERIAL
     default y
     depends on VIRTIO
 
+config IMX_SERIAL
+    bool
+
 config MAX78000_UART
     bool
 
@@ -101,3 +104,7 @@ config IP_OCTAL_232
 
 config SUNPLUS_UART
     bool
+
+config DW8250
+    bool
+    select SERIAL_MM

@@ -53,6 +53,28 @@ tests = {
   'test-envlist': [],
 }
 
+if have_virtfs and have_system
+  tests += {
+    'test-9p-internals': [files('../../hw/9pfs/9p.c',
+                                '../../hw/9pfs/9p-local.c',
+                                '../../hw/9pfs/9p-xattr.c',
+                                '../../hw/9pfs/9p-xattr-user.c',
+                                '../../hw/9pfs/9p-posix-acl.c',
+                                '../../hw/9pfs/' + fs_9p_host_util,
+                                '../../hw/9pfs/9p-util-generic.c',
+                                '../../hw/9pfs/codir.c',
+                                '../../hw/9pfs/cofile.c',
+                                '../../hw/9pfs/cofs.c',
+                                '../../hw/9pfs/coxattr.c',
+                                '../../hw/9pfs/coth.c',
+                                '../../fsdev/9p-marshal.c',
+                                '../../fsdev/9p-iov-marshal.c',
+                                '../../fsdev/qemu-fsdev.c',
+                                '../../hw/9pfs/9p-synth.c',
+                                '../../fsdev/qemu-fsdev-throttle.c')],
+  }
+endif
+
 if have_system or have_tools
   tests += {
     'test-qmp-event': [testqapi],
@@ -141,6 +163,7 @@ if have_system
     'test-bufferiszero': [],
     'test-smp-parse': [qom, meson.project_source_root() / 'hw/core/machine-smp.c'],
     'test-vmstate': [migration, io],
+    'test-cpr': [migration, io, meson.project_source_root() / 'migration/cpr.c'],
     'test-yank': ['socket-helpers.c', qom, io, chardev],
     'test-ram-discard-manager': [
       'test-ram-discard-manager.c',
@@ -170,7 +193,7 @@ if have_system
   tests += {'test-qdev': [qom, hwcore]}
 endif
 
-if have_ga and host_os == 'linux'
+if have_ga and host_os in ['freebsd', 'linux']
   tests += {'test-qga': ['../qtest/libqmp.c', '../qtest/libqtest.c']}
   test_deps += {'test-qga': qga}
 endif

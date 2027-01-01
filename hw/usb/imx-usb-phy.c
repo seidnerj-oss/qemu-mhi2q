@@ -34,9 +34,9 @@ static void imx_usbphy_softreset(IMXUSBPHYState *s)
     s->usbphy[USBPHY_CTRL] = 0xc0200000;
 }
 
-static void imx_usbphy_reset(DeviceState *dev)
+static void imx_usbphy_reset_hold(Object *obj, ResetType type)
 {
-    IMXUSBPHYState *s = IMX_USBPHY(dev);
+    IMXUSBPHYState *s = IMX_USBPHY(obj);
 
     s->usbphy[USBPHY_STATUS] = 0x00000000;
     s->usbphy[USBPHY_DEBUG] = 0x7f180000;
@@ -49,7 +49,7 @@ static void imx_usbphy_reset(DeviceState *dev)
 
 static uint64_t imx_usbphy_read(void *opaque, hwaddr offset, unsigned size)
 {
-    IMXUSBPHYState *s = (IMXUSBPHYState *)opaque;
+    IMXUSBPHYState *s = opaque;
     uint32_t index = offset >> 2;
     uint32_t value;
 
@@ -108,7 +108,7 @@ static uint64_t imx_usbphy_read(void *opaque, hwaddr offset, unsigned size)
 static void imx_usbphy_write(void *opaque, hwaddr offset, uint64_t value,
                              unsigned size)
 {
-    IMXUSBPHYState *s = (IMXUSBPHYState *)opaque;
+    IMXUSBPHYState *s = opaque;
     uint32_t index = offset >> 2;
 
     switch (index) {
@@ -217,8 +217,9 @@ static void imx_usbphy_realize(DeviceState *dev, Error **errp)
 static void imx_usbphy_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
+    ResettableClass *rc = RESETTABLE_CLASS(klass);
 
-    device_class_set_legacy_reset(dc, imx_usbphy_reset);
+    rc->phases.hold = imx_usbphy_reset_hold;
     dc->vmsd = &vmstate_imx_usbphy;
     dc->desc = "i.MX USB PHY Module";
     dc->realize = imx_usbphy_realize;

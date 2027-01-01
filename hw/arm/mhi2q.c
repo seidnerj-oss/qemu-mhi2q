@@ -16,6 +16,7 @@
 #include "qemu/error-report.h"
 #include "qemu/bswap.h"
 #include "qapi/error.h"
+#include "qapi/qapi-type-infos-common.h"
 #include "qapi/visitor.h"
 #include "hw/core/boards.h"
 #include "hw/core/loader.h"
@@ -315,11 +316,13 @@ static void mhi2q_machine_init(MachineClass *mc)
     object_class_property_set_description(OBJECT_CLASS(mc), "bct",
         "Board configuration table (CDT) published in SMEM item 12");
     object_class_property_add(OBJECT_CLASS(mc), "hw-platform", "uint32",
+        &uint32_type_info,
         mhi2q_get_u32, mhi2q_set_u32, NULL,
         (void *)offsetof(MHI2QMachineState, hw_platform));
     object_class_property_set_description(OBJECT_CLASS(mc), "hw-platform",
         "socinfo hw_platform (selects the startup CDT block; 5 = MMX2)");
     object_class_property_add(OBJECT_CLASS(mc), "platform-version", "uint32",
+        &uint32_type_info,
         mhi2q_get_u32, mhi2q_set_u32, NULL,
         (void *)offsetof(MHI2QMachineState, platform_version));
     object_class_property_set_description(OBJECT_CLASS(mc),

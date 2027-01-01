@@ -46,9 +46,9 @@ static void k230_wdt_timeout(void *opaque)
     ptimer_run(s->timer, 1);
 }
 
-static void k230_wdt_reset(DeviceState *dev)
+static void k230_wdt_reset_hold(Object *obj, ResetType type)
 {
-    K230WdtState *s = K230_WDT(dev);
+    K230WdtState *s = K230_WDT(obj);
 
     trace_k230_wdt_reset_device();
 
@@ -234,6 +234,8 @@ static const MemoryRegionOps k230_wdt_ops = {
 
 static const VMStateDescription vmstate_k230_wdt = {
     .name = "k230.wdt",
+    .version_id = 1,
+    .minimum_version_id = 1,
     .fields = (const VMStateField[]) {
         VMSTATE_PTIMER(timer, K230WdtState),
         VMSTATE_UINT32(cr, K230WdtState),
@@ -274,9 +276,10 @@ static void k230_wdt_realize(DeviceState *dev, Error **errp)
 static void k230_wdt_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
+    ResettableClass *rc = RESETTABLE_CLASS(klass);
 
     dc->realize = k230_wdt_realize;
-    device_class_set_legacy_reset(dc, k230_wdt_reset);
+    rc->phases.hold = k230_wdt_reset_hold;
     dc->vmsd = &vmstate_k230_wdt;
     dc->desc = "K230 watchdog timer";
     set_bit(DEVICE_CATEGORY_WATCHDOG, dc->categories);

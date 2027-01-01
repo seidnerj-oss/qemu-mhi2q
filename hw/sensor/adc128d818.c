@@ -8,6 +8,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "qapi/qapi-builtin-type-infos.h"
 #include "qapi/error.h"
 #include "qapi/visitor.h"
 #include "qom/object.h"
@@ -578,7 +579,7 @@ static const VMStateDescription adc128d818_vmstate = {
     .name = "ADC128D818",
     .version_id = 0,
     .minimum_version_id = 0,
-    .fields = (VMStateField[]) {
+    .fields = (const VMStateField[]) {
         VMSTATE_UINT8(len, ADC128D818State),
         VMSTATE_UINT8(pointer, ADC128D818State),
         VMSTATE_UINT8(rx_byte, ADC128D818State),
@@ -642,14 +643,17 @@ static void adc128d818_initfn(Object *obj)
     for (unsigned ch = 0u; ch < ADC128D818_NUM_CHANNELS; ch++) {
         char *name = g_strdup_printf("ain%u", ch);
 
-        object_property_add(obj, name, "int", adc128d818_get_ain,
+        object_property_add(obj, name, "int", &int_type_info,
+                            adc128d818_get_ain,
                             adc128d818_set_ain, NULL, NULL);
         g_free(name);
     }
 
-    object_property_add(obj, "temperature", "int", adc128d818_get_temperature,
+    object_property_add(obj, "temperature", "int", &int_type_info,
+                        adc128d818_get_temperature,
                         adc128d818_set_temperature, NULL, NULL);
-    object_property_add(obj, "ext-vref-mv", "int", adc128d818_get_ext_vref,
+    object_property_add(obj, "ext-vref-mv", "int", &int_type_info,
+                        adc128d818_get_ext_vref,
                         adc128d818_set_ext_vref, NULL, NULL);
 }
 

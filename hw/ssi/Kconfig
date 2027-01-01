@@ -6,6 +6,11 @@ config SIFIVE_SPI
     bool
     select SSI
 
+config DWC_SSI
+    bool
+    select SSI
+    select REGISTER
+
 config SSI
     bool
 
@@ -30,5 +35,9 @@ config PNV_SPI
     select SSI
 
 config ALLWINNER_A10_SPI
+    bool
+    select SSI
+
+config IMX_SPI
     bool
     select SSI

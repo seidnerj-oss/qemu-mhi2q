@@ -226,15 +226,6 @@ FIELD(CPUCFG20, L3IU_WAYS, 0, 16)
 FIELD(CPUCFG20, L3IU_SETS, 16, 8)
 FIELD(CPUCFG20, L3IU_SIZE, 24, 7)
 
-/*CSR_CRMD */
-FIELD(CSR_CRMD, PLV, 0, 2)
-FIELD(CSR_CRMD, IE, 2, 1)
-FIELD(CSR_CRMD, DA, 3, 1)
-FIELD(CSR_CRMD, PG, 4, 1)
-FIELD(CSR_CRMD, DATF, 5, 2)
-FIELD(CSR_CRMD, DATM, 7, 2)
-FIELD(CSR_CRMD, WE, 9, 1)
-
 extern const char * const regnames[32];
 extern const char * const fregnames[32];
 
@@ -243,7 +234,6 @@ extern const char * const fregnames[32];
 #define IRQ_IPI     12
 #define INT_DMSI    14
 
-#define MAX_PERF_EVENTS        16
 #define LOONGARCH_STLB         2048 /* 2048 STLB */
 #define LOONGARCH_MTLB         64   /* 64 MTLB */
 #define LOONGARCH_TLB_MAX      (LOONGARCH_STLB + LOONGARCH_MTLB)
@@ -255,13 +245,6 @@ FIELD(TLB_MISC, E, 0, 1)
 FIELD(TLB_MISC, ASID, 1, 10)
 FIELD(TLB_MISC, VPPN, 13, 35)
 FIELD(TLB_MISC, PS, 48, 6)
-
-/*Msg interrupt registers */
-#define N_MSGIS                4
-FIELD(CSR_MSGIS, IS, 0, 63)
-FIELD(CSR_MSGIR, INTNUM, 0, 8)
-FIELD(CSR_MSGIR, ACTIVE, 31, 1)
-FIELD(CSR_MSGIE, PT, 0, 8)
 
 #define LSX_LEN    (128)
 #define LASX_LEN   (256)
@@ -302,6 +285,7 @@ enum loongarch_features {
     LOONGARCH_FEATURE_STEALTIME,
     LOONGARCH_FEATURE_PTW,
     LOONGARCH_FEATURE_MSGINT,
+    LOONGARCH_FEATURE_PV_PREEMPT,
 };
 
 typedef struct  LoongArchBT {
@@ -321,8 +305,12 @@ typedef struct CPUTimerState {
     CPUState *cs;
 } CPUTimerState;
 
+#define VM_LEVEL0   0
+#define VM_LEVELS   1
+
 #define CPU_VENDOR_LOONGSON   "Loongson"
 #define CPU_MODEL_3A5000      "3A5000"
+#define CPU_MODEL_3A6000      "3A6000"
 #define CPU_MODEL_1C101       "1C101"
 typedef struct CPUSysState {
     /* LoongArch CSRs */
@@ -425,7 +413,7 @@ typedef struct CPUArchState {
     /* Fields up to this point are cleared by a CPU reset */
     struct {} end_reset_fields;
 
-    CPUSysState sys_states[1];
+    CPUSysState sys_states[VM_LEVELS];
     uint32_t cpucfg[21];
     uint32_t pv_features;
     uint64_t vendor_id;
@@ -436,7 +424,8 @@ typedef struct CPUArchState {
     AddressSpace *address_space_iocsr;
     uint32_t mp_state;
 #endif
-    CPUSysState *sys_state;
+    int vm_level;
+    unsigned int irq_nr;
 } CPULoongArchState;
 
 typedef struct LoongArchCPUTopo {
@@ -464,6 +453,7 @@ struct ArchCPU {
     OnOffAuto msgint;
     OnOffAuto kvm_pv_ipi;
     OnOffAuto kvm_steal_time;
+    OnOffAuto kvm_pv_preempt;
     int32_t socket_id;  /* socket-id of this CPU */
     int32_t core_id;    /* core-id of this CPU */
     int32_t thread_id;  /* thread-id of this CPU */
@@ -502,14 +492,14 @@ struct LoongArchCPUClass {
 #define MMU_USER_IDX     MMU_PLV_USER
 #define MMU_DA_IDX       4
 
-static inline CPUSysState *env_sys(CPULoongArchState *env)
-{
-    return env->sys_state;
-}
+/* A macro, so that the result is const when @env is */
+#define env_sys(env) (&(env)->sys_states[(env)->vm_level])
 
-static inline void set_sys_state(CPULoongArchState *env, CPUSysState *sys)
+static inline void set_sys(CPULoongArchState *env, int vm_level)
 {
-    env->sys_state = sys;
+    if (vm_level >= 0 && vm_level <  VM_LEVELS) {
+        env->vm_level = vm_level;
+    }
 }
 
 static inline CPUTimerState *env_timer(CPULoongArchState *env)
@@ -517,21 +507,27 @@ static inline CPUTimerState *env_timer(CPULoongArchState *env)
     return &env->sys_states[0].timer_state;
 }
 
-static inline bool is_la64(CPULoongArchState *env)
+static inline bool is_la64(const CPULoongArchState *env)
 {
     return FIELD_EX32(env->cpucfg[1], CPUCFG1, ARCH) == CPUCFG1_ARCH_LA64;
 }
 
-static inline bool is_va32(CPULoongArchState *env)
+static inline bool is_va32(const CPULoongArchState *env)
 {
     /* VA32 if !LA64 or VA32L[1-3] */
     bool va32 = !is_la64(env);
-    CPUSysState *sys = env_sys(env);
+    const CPUSysState *sys = env_sys(env);
     uint64_t plv = FIELD_EX64(sys->CSR_CRMD, CSR_CRMD, PLV);
-    if (plv >= 1 && (FIELD_EX64(sys->CSR_MISC, CSR_MISC, VA32) & (1 << plv))) {
+    if (plv >= 1 && FIELD_EX64(sys->CSR_MISC, CSR_MISC, VA32) & BIT(plv - 1)) {
         va32 = true;
     }
     return va32;
+}
+
+static inline bool cpu_has_msgint(CPULoongArchState *env)
+{
+
+    return FIELD_EX32(env->cpucfg[1], CPUCFG1, MSG_INT);
 }
 
 static inline void set_pc(CPULoongArchState *env, uint64_t value)

@@ -12,6 +12,8 @@
 #include "hw/hexagon/hexagon.h"
 #include "hw/hexagon/hexagon_globalreg.h"
 #include "hw/hexagon/hexagon_hvx_context.h"
+#include "hw/hexagon/hexagon_pmu.h"
+#include "pmu.h"
 #include "hex_interrupts.h"
 #include "hex_mmu.h"
 #include "system/runstate.h"
@@ -25,50 +27,9 @@
 #include "macros.h"
 #include "sys_macros.h"
 #include "arch.h"
+#include "hw/hexagon/hexagon_hlx.h"
 
 #ifndef CONFIG_USER_ONLY
-
-static bool hexagon_read_memory_small(CPUHexagonState *env, target_ulong addr,
-                                      int byte_count, uint64_t *data,
-                                      int mmu_idx, uintptr_t retaddr)
- {
-    /* handle small sizes */
-    switch (byte_count) {
-    case 1:
-        *data = cpu_ldub_mmuidx_ra(env, addr, mmu_idx, retaddr);
-        return true;
-
-    case 2:
-        *data = cpu_lduw_le_mmuidx_ra(env, addr, mmu_idx, retaddr);
-        return true;
-
-    case 4:
-        *data = cpu_ldl_le_mmuidx_ra(env, addr, mmu_idx, retaddr);
-        return true;
-
-    case 8:
-        *data = cpu_ldq_le_mmuidx_ra(env, addr, mmu_idx, retaddr);
-        return true;
-
-    default:
-        /* larger request, handle elsewhere */
-        return false;
-    }
-}
-
-void hexagon_read_memory(CPUHexagonState *env, target_ulong vaddr, int size,
-                         void *retptr, uintptr_t retaddr)
-{
-    BQL_LOCK_GUARD();
-    CPUState *cs = env_cpu(env);
-    unsigned mmu_idx = cpu_mmu_index(cs, false);
-    uint64_t data;
-    if (hexagon_read_memory_small(env, vaddr, size, &data, mmu_idx, retaddr)) {
-        stn_he_p(retptr, size, data);
-    } else {
-        cpu_abort(cs, "%s: ERROR: bad size = %d!\n", __func__, size);
-    }
-}
 
 static bool hexagon_write_memory_small(CPUHexagonState *env, target_ulong addr,
                                        int byte_count, uint64_t data,
@@ -117,114 +78,297 @@ static inline uint32_t page_start(uint32_t addr)
 void hexagon_peek_memory_range(CPUHexagonState *env, uint32_t start_addr,
                                uint32_t length, uintptr_t retaddr)
 {
-    unsigned int warm;
+    CPUState *cs = env_cpu(env);
+    unsigned int mmu_idx = cpu_mmu_index(cs, false);
     uint32_t first = page_start(start_addr);
     uint32_t last = page_start(start_addr + length - 1);
+
     for (uint32_t page = first; page <= last; page += TARGET_PAGE_SIZE) {
-        hexagon_read_memory(env, page, 1, &warm, retaddr);
+        cpu_ldub_mmuidx_ra(env, page, mmu_idx, retaddr);
     }
 }
 
 #endif
 
-uint32_t hexagon_get_pmu_counter(CPUHexagonState *cur_env, int index)
+/* The sum of one PMU tally over all of the threads; see PMU_TALLY_INDEX */
+static uint32_t pmu_sum_all(unsigned int tally)
 {
-    g_assert_not_reached();
-}
-
-uint64_t hexagon_get_sys_pcycle_count(CPUHexagonState *env)
-{
-    uint64_t total = 0;
     CPUState *cs;
+    uint32_t total = 0;
 
-    BQL_LOCK_GUARD();
     CPU_FOREACH(cs) {
-        CPUHexagonState *thread_env = cpu_env(cs);
-        total += thread_env->t_cycle_count;
+        total += cpu_env(cs)->pmu_tally.tally[tally];
     }
     return total;
 }
 
-uint32_t hexagon_get_sys_pcycle_count_high(CPUHexagonState *env)
+static uint32_t hexagon_pmu_event_stats(CPUHexagonState *env, int event)
 {
-    return (uint32_t)(hexagon_get_sys_pcycle_count(env) >> 32);
+    g_assert(bql_locked());
+
+    switch (event) {
+    case PMU_NO_EVENT:
+        return 0;
+
+    case COMMITTED_PKT_ANY:
+        return pmu_sum_all(PMU_TALLY_INDEX(num_packets));
+    case HVX_PKT:
+        return pmu_sum_all(PMU_TALLY_INDEX(hvx_packets));
+
+    case COMMITTED_PKT_T0:
+    case COMMITTED_PKT_T1:
+    case COMMITTED_PKT_T2:
+    case COMMITTED_PKT_T3:
+    case COMMITTED_PKT_T4:
+    case COMMITTED_PKT_T5:
+    case COMMITTED_PKT_T6:
+    case COMMITTED_PKT_T7:
+    case COMMITTED_PKT_T8:
+    case COMMITTED_PKT_T9:
+    case COMMITTED_PKT_T10:
+    case COMMITTED_PKT_T11:
+    case COMMITTED_PKT_T12:
+    case COMMITTED_PKT_T13:
+    case COMMITTED_PKT_T14:
+    case COMMITTED_PKT_T15: {
+        unsigned int tid = pmu_committed_pkt_thread(event);
+        CPUState *cs;
+
+        CPU_FOREACH(cs) {
+            CPUHexagonState *e = cpu_env(cs);
+            if (e->threadId == tid) {
+                return e->pmu_tally.num_packets;
+            }
+        }
+        return 0;
+    }
+
+    case COMMITTED_LD:
+        return pmu_sum_all(PMU_TALLY_INDEX(committed_loads));
+    case COMMITTED_ST:
+        return pmu_sum_all(PMU_TALLY_INDEX(committed_stores));
+    case COMMITTED_MEMOP:
+        return pmu_sum_all(PMU_TALLY_INDEX(committed_memops));
+    case HVX_PKT_THREAD:
+        return env->pmu_tally.xe_packets;
+    case HVXPIPE_ALU:
+        return pmu_sum_all(PMU_TALLY_INDEX(hvx_pipe_alu));
+    case HVXPIPE_MPY:
+        return pmu_sum_all(PMU_TALLY_INDEX(hvx_pipe_mpy));
+    case HVXPIPE_SHIFT:
+        return pmu_sum_all(PMU_TALLY_INDEX(hvx_pipe_shift));
+    case HVXPIPE_PERM:
+        return pmu_sum_all(PMU_TALLY_INDEX(hvx_pipe_perm));
+
+    case HLXFIFO_PKT:
+        return pmu_sum_all(PMU_TALLY_INDEX(hlx_packets));
+    case HLXSLOT_ALU:
+        return pmu_sum_all(PMU_TALLY_INDEX(hlx_slot_alu));
+    case HLXSLOT_SHIFT:
+        return pmu_sum_all(PMU_TALLY_INDEX(hlx_slot_shift));
+    case HLXSLOT_MPY:
+        return pmu_sum_all(PMU_TALLY_INDEX(hlx_slot_mpy));
+    case HLXSLOT_LD:
+        return pmu_sum_all(PMU_TALLY_INDEX(hlx_slot_ld));
+    case HLXSLOT_ST:
+        return pmu_sum_all(PMU_TALLY_INDEX(hlx_slot_st));
+    case HLXLD:
+        return pmu_sum_all(PMU_TALLY_INDEX(hlx_slot_ld)) *
+               (HLX_VEC_SIZE_BYTES / HLX_PMU_BEAT_BYTES);
+    case HLXST:
+        return pmu_sum_all(PMU_TALLY_INDEX(hlx_slot_st)) *
+               (HLX_VEC_SIZE_BYTES / HLX_PMU_BEAT_BYTES);
+
+    default:
+        return 0;
+    }
 }
 
-uint32_t hexagon_get_sys_pcycle_count_low(CPUHexagonState *env)
+#define DECL_PMU_EVENT(name, val) case name:
+static bool hexagon_pmu_event_implemented(int event)
 {
-    return (uint32_t)(hexagon_get_sys_pcycle_count(env));
+    switch (event) {
+    HEX_PMU_IMPLEMENTED_EVENTS
+        return true;
+    default:
+        return false;
+    }
+}
+#undef DECL_PMU_EVENT
+
+static void hexagon_pmu_log_if_unimplemented(HexagonPMUState *pmu, int event)
+{
+    if (!hexagon_pmu_event_implemented(event) &&
+        !hexagon_pmu_test_and_set_unimp_logged(pmu, event)) {
+        qemu_log_mask(LOG_UNIMP,
+                     "PMU event 0x%x is not implemented; the counter "
+                     "watching it will not advance\n", event);
+    }
+}
+
+static uint32_t hexagon_pmu_counter_value(CPUHexagonState *env, int index)
+{
+    HexagonCPU *cpu = env_archcpu(env);
+    uint16_t event;
+
+    g_assert(bql_locked());
+    g_assert(index >= 0 && index < NUM_PMU_CTRS);
+    event = hexagon_pmu_get_event(cpu->pmu, index);
+    return hexagon_pmu_get_offset(cpu->pmu, index) +
+           hexagon_pmu_event_stats(env, event);
 }
 
 /*
- * Every function in this family takes the BQL itself, so the guard below
- * holds it across the read-modify-write.  Nested guards are no-ops.
+ * A guest read of a counter.  An event is reported as unimplemented here and
+ * not when it is selected: an event takes two register writes to select, so
+ * the first can briefly select another event.
  */
-void hexagon_set_sys_pcycle_count_high(CPUHexagonState *env, uint32_t val)
+uint32_t hexagon_get_pmu_counter(CPUHexagonState *env, int index)
 {
-    uint64_t old;
+    HexagonCPU *cpu = env_archcpu(env);
 
-    BQL_LOCK_GUARD();
-    old = hexagon_get_sys_pcycle_count(env);
-    old = deposit64(old, 32, 32, val);
-    hexagon_set_sys_pcycle_count(env, old);
+    hexagon_pmu_log_if_unimplemented(cpu->pmu,
+                                     hexagon_pmu_get_event(cpu->pmu, index));
+    return hexagon_pmu_counter_value(env, index);
 }
 
-void hexagon_set_sys_pcycle_count_low(CPUHexagonState *env, uint32_t val)
+/* Guest wrote PMUCNTn directly: rebase without disturbing the live tally. */
+static void hexagon_set_pmu_counter(CPUHexagonState *env, uint32_t reg,
+                                    uint32_t val)
 {
-    uint64_t old;
+    HexagonCPU *cpu = env_archcpu(env);
+    unsigned int index = pmu_index_from_sreg(reg);
+    uint16_t event = hexagon_pmu_get_event(cpu->pmu, index);
+    uint32_t offset = val - hexagon_pmu_event_stats(env, event);
 
-    BQL_LOCK_GUARD();
-    old = hexagon_get_sys_pcycle_count(env);
-    old = deposit64(old, 0, 32, val);
-    hexagon_set_sys_pcycle_count(env, old);
+    hexagon_pmu_set_offset(cpu->pmu, index, offset);
 }
 
-void hexagon_set_sys_pcycle_count(CPUHexagonState *env, uint64_t val)
+/*
+ * Guest switched counter @index to a new event: keep the counter's
+ * displayed value continuous across the switch (real HW counters aren't
+ * reset by re-pointing them at a different event).
+ */
+static void hexagon_set_pmu_event(CPUHexagonState *env, unsigned int index,
+                                  uint16_t event)
 {
-    CPUState *cs;
-    uint64_t total;
-    int num_threads;
-    int64_t delta, per_thread, remainder;
+    HexagonCPU *cpu = env_archcpu(env);
+    uint32_t old_value = hexagon_pmu_counter_value(env, index);
+    uint32_t new_offset;
 
-    BQL_LOCK_GUARD();
-    total = hexagon_get_sys_pcycle_count(env);
+    hexagon_pmu_set_event(cpu->pmu, index, event);
+    new_offset = old_value - hexagon_pmu_event_stats(env, event);
+    hexagon_pmu_set_offset(cpu->pmu, index, new_offset);
+}
 
-    /* Count active threads */
-    num_threads = 0;
-    CPU_FOREACH(cs) {
-        num_threads++;
+uint32_t hexagon_pmu_sreg_read(CPUHexagonState *env, uint32_t reg)
+{
+    HexagonCPU *cpu = env_archcpu(env);
+
+    g_assert(bql_locked());
+    if (IS_PMU_CNT_SREG(reg)) {
+        return hexagon_get_pmu_counter(env, pmu_index_from_sreg(reg));
     }
-    g_assert(num_threads > 0);
-
-    /*
-     * Distribute the delta evenly across all threads.
-     * Any remainder goes to the calling thread.
-     */
-    delta = (int64_t)(val - total);
-    per_thread = delta / num_threads;
-    remainder = delta - per_thread * num_threads;
-
-    CPU_FOREACH(cs) {
-        CPUHexagonState *thread_env = cpu_env(cs);
-        thread_env->t_cycle_count += per_thread;
+    switch (reg) {
+    case HEX_SREG_PMUEVTCFG:
+    case HEX_SREG_PMUEVTCFG1:
+    case HEX_SREG_PMUEVTCFG2: {
+        uint32_t val = 0;
+        unsigned int base = pmu_evtcfg_base(reg);
+        for (unsigned int i = 0; i < 4; i++) {
+            uint16_t event = hexagon_pmu_get_event(cpu->pmu, base + i);
+            val = deposit32(val, i * 8, 8, event & 0xff);
+        }
+        return val;
     }
-    env->t_cycle_count += remainder;
+    case HEX_SREG_PMUCFG: {
+        uint32_t val = 0;
+        for (unsigned int i = 0; i < NUM_PMU_CTRS; i++) {
+            uint16_t event = hexagon_pmu_get_event(cpu->pmu, i);
+            val = deposit32(val, pmu_cfg_msb_shift(i), 2, (event >> 8) & 0x3);
+        }
+        val = deposit32(val, 16, 5, hexagon_pmu_get_thread_mask(cpu->pmu));
+        return val;
+    }
+    case HEX_SREG_PMUSTID0:
+    case HEX_SREG_PMUSTID1:
+    case HEX_SREG_PMUSTID2:
+        return hexagon_pmu_get_stid(cpu->pmu, pmu_stid_index(reg));
+    default:
+        g_assert_not_reached();
+    }
+}
+
+void hexagon_pmu_sreg_write(CPUHexagonState *env, uint32_t reg, uint32_t val)
+{
+    HexagonCPU *cpu = env_archcpu(env);
+
+    g_assert(bql_locked());
+    if (IS_PMU_CNT_SREG(reg)) {
+        hexagon_set_pmu_counter(env, reg, val);
+        return;
+    }
+    switch (reg) {
+    case HEX_SREG_PMUEVTCFG:
+    case HEX_SREG_PMUEVTCFG1:
+    case HEX_SREG_PMUEVTCFG2: {
+        unsigned int base = pmu_evtcfg_base(reg);
+        for (unsigned int i = 0; i < 4; i++) {
+            unsigned int index = base + i;
+            uint16_t old_event = hexagon_pmu_get_event(cpu->pmu, index);
+            uint16_t new_event = deposit32(old_event, 0, 8,
+                                           extract32(val, i * 8, 8));
+            hexagon_set_pmu_event(env, index, new_event);
+        }
+        break;
+    }
+    case HEX_SREG_PMUCFG: {
+        uint32_t new_thmask = extract32(val, 16, 5);
+
+        if (new_thmask != 0) {
+            qemu_log_mask(LOG_UNIMP,
+                         "PMUCFG: only thread mode 0 is implemented\n");
+        }
+        hexagon_pmu_set_thread_mask(cpu->pmu, new_thmask);
+        for (unsigned int i = 0; i < NUM_PMU_CTRS; i++) {
+            uint16_t old_event = hexagon_pmu_get_event(cpu->pmu, i);
+            uint16_t new_event = deposit32(old_event, 8, 2,
+                                           extract32(val, pmu_cfg_msb_shift(i),
+                                                     2));
+            hexagon_set_pmu_event(env, i, new_event);
+        }
+        break;
+    }
+    case HEX_SREG_PMUSTID0:
+    case HEX_SREG_PMUSTID1:
+    case HEX_SREG_PMUSTID2:
+        if (val != 0) {
+            qemu_log_mask(LOG_UNIMP, "PMUSTID%u is not implemented\n",
+                          pmu_stid_index(reg));
+        }
+        hexagon_pmu_set_stid(cpu->pmu, pmu_stid_index(reg), val);
+        break;
+    default:
+        g_assert_not_reached();
+    }
+}
+
+uint32_t hexagon_get_pmu_greg(CPUHexagonState *env, uint32_t greg)
+{
+    uint32_t ssr = env->t_sreg[HEX_SREG_SSR];
+
+    if (!GET_SSR_FIELD(SSR_PE, ssr)) {
+        return 0;
+    }
+    return hexagon_get_pmu_counter(env, pmu_index_from_greg(greg));
 }
 
 static void hexagon_resume_thread(CPUHexagonState *env)
 {
     CPUState *cs = env_cpu(env);
     clear_wait_mode(env);
-    /*
-     * The wait instruction keeps the PC pointing to itself
-     * so that it has an opportunity to check for interrupts.
-     *
-     * When we come out of wait mode, adjust the PC to the
-     * next executable instruction.
-     */
-    env->gpr[HEX_REG_PC] = env->wait_next_pc;
     cs = env_cpu(env);
-    ASSERT_DIRECT_TO_GUEST_UNSET(env, cs->exception_index);
+    cpu_reset_interrupt(cs, CPU_INTERRUPT_HALT);
     cs->halted = false;
     cs->exception_index = HEX_EVENT_NONE;
     qemu_cpu_kick(cs);
@@ -318,26 +462,16 @@ unsigned hexagon_hvx_select_context(CPUHexagonState *env, uint32_t ssr)
 
 void hexagon_modify_ssr(CPUHexagonState *env, uint32_t new, uint32_t old)
 {
-    bool old_EX, old_UM, old_GM, old_IE;
-    bool new_EX, new_UM, new_GM, new_IE;
+    bool old_EX, old_IE;
+    bool new_EX, new_IE;
     uint8_t old_asid, new_asid;
 
     g_assert(bql_locked());
 
     old_EX = GET_SSR_FIELD(SSR_EX, old);
-    old_UM = GET_SSR_FIELD(SSR_UM, old);
-    old_GM = GET_SSR_FIELD(SSR_GM, old);
     old_IE = GET_SSR_FIELD(SSR_IE, old);
     new_EX = GET_SSR_FIELD(SSR_EX, new);
-    new_UM = GET_SSR_FIELD(SSR_UM, new);
-    new_GM = GET_SSR_FIELD(SSR_GM, new);
     new_IE = GET_SSR_FIELD(SSR_IE, new);
-
-    if ((old_EX != new_EX) ||
-        (old_UM != new_UM) ||
-        (old_GM != new_GM)) {
-        hex_mmu_mode_change(env);
-    }
 
     bool xa_changed = GET_SSR_FIELD(SSR_XA, new) != GET_SSR_FIELD(SSR_XA, old);
     bool xe_changed = GET_SSR_FIELD(SSR_XE, new) != GET_SSR_FIELD(SSR_XE, old);
@@ -354,8 +488,7 @@ void hexagon_modify_ssr(CPUHexagonState *env, uint32_t new, uint32_t old)
     old_asid = GET_SSR_FIELD(SSR_ASID, old);
     new_asid = GET_SSR_FIELD(SSR_ASID, new);
     if (new_asid != old_asid) {
-        CPUState *cs = env_cpu(env);
-        tlb_flush(cs);
+        hex_mmu_asid_change(env);
     }
 
     /* See if the interrupts have been enabled or we have exited EX mode */
@@ -460,7 +593,43 @@ static uint32_t set_enable_mask(CPUHexagonState *env)
     thread_enabled_mask = GET_FIELD(MODECTL_E, modectl);
     thread_enabled_mask |= 0x1 << env->threadId;
     SET_SYSTEM_FIELD(env, HEX_SREG_MODECTL, MODECTL_E, thread_enabled_mask);
+    hex_interrupt_update(env);
     return thread_enabled_mask;
+}
+
+void hexagon_modify_ccr(CPUHexagonState *env, uint32_t new, uint32_t old)
+{
+    const uint32_t mask = (1u << reg_field_info[CCR_XA3].offset) |
+                          (1u << reg_field_info[CCR_XE3].offset);
+    bool old_XE3;
+    bool new_XE3;
+    uint32_t old_XA3;
+    uint32_t new_XA3;
+    HexagonCPU *cpu;
+    HexagonHLXState *pool;
+
+    g_assert(bql_locked());
+
+    if (((old ^ new) & mask) == 0) {
+        return;
+    }
+
+    old_XE3 = GET_FIELD(CCR_XE3, old);
+    new_XE3 = GET_FIELD(CCR_XE3, new);
+    old_XA3 = GET_FIELD(CCR_XA3, old);
+    new_XA3 = GET_FIELD(CCR_XA3, new);
+    cpu = HEXAGON_CPU(env_cpu(env));
+    pool = cpu->hlx;
+
+    if (!new_XE3) {
+        env->hlx_ctx = NULL;
+        return;
+    }
+
+    if (!old_XE3 || old_XA3 != new_XA3) {
+        env->hlx_ctx = pool ? hexagon_hlx_get_context(pool, new_XA3) : NULL;
+        /* A missing XA3 context makes HLX instructions trap. */
+    }
 }
 
 static uint32_t clear_enable_mask(CPUHexagonState *env)
@@ -480,6 +649,7 @@ static uint32_t clear_enable_mask(CPUHexagonState *env)
     thread_enabled_mask = GET_FIELD(MODECTL_E, modectl);
     thread_enabled_mask &= ~(0x1 << env->threadId);
     SET_SYSTEM_FIELD(env, HEX_SREG_MODECTL, MODECTL_E, thread_enabled_mask);
+    hex_interrupt_update(env);
     return thread_enabled_mask;
 }
 static void do_start_thread(CPUState *cs, run_on_cpu_data tbd)
@@ -502,6 +672,9 @@ static void do_start_thread(CPUState *cs, run_on_cpu_data tbd)
 void hexagon_start_threads(CPUHexagonState *current_env, uint32_t mask)
 {
     CPUState *cs;
+
+    BQL_LOCK_GUARD();
+
     CPU_FOREACH(cs) {
         CPUHexagonState *env = cpu_env(cs);
         if (!(mask & (0x1 << env->threadId))) {
@@ -509,6 +682,7 @@ void hexagon_start_threads(CPUHexagonState *current_env, uint32_t mask)
         }
 
         if (current_env->threadId != env->threadId) {
+            set_enable_mask(env);
             async_safe_run_on_cpu(cs, do_start_thread, RUN_ON_CPU_NULL);
         }
     }
@@ -537,6 +711,7 @@ void hexagon_stop_thread(CPUHexagonState *env)
 
     BQL_LOCK_GUARD();
 
+    clear_wait_mode(env);
     thread_enabled_mask = clear_enable_mask(env);
     cs = env_cpu(env);
     cpu_interrupt(cs, CPU_INTERRUPT_HALT);
@@ -544,6 +719,23 @@ void hexagon_stop_thread(CPUHexagonState *env)
         /* All threads are stopped, request shutdown */
         qemu_system_shutdown_request_with_code(
             SHUTDOWN_CAUSE_GUEST_SHUTDOWN, get_thread0_r2());
+    }
+}
+
+void hexagon_nmi(CPUHexagonState *env, uint32_t thread_mask)
+{
+    CPUState *cs;
+
+    BQL_LOCK_GUARD();
+
+    CPU_FOREACH(cs) {
+        CPUHexagonState *thread = cpu_env(cs);
+
+        if (!(thread_mask & (1u << thread->threadId)) ||
+            get_exe_mode(thread) == HEX_EXE_MODE_OFF) {
+            continue;
+        }
+        cpu_interrupt(cs, CPU_INTERRUPT_NMI);
     }
 }
 

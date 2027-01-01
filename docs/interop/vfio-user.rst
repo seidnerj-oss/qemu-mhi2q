@@ -125,7 +125,13 @@ Sparse Regions
 A region can be memory-mappable in whole or in part. When only a subset of a
 region can be mapped by the client, a ``VFIO_REGION_INFO_CAP_SPARSE_MMAP``
 capability is included in the region info reply. This capability describes
-which portions can be mapped by the client.
+which portions can be mapped by the client. When sparse mmap areas are backed
+by multiple distinct file descriptors, a
+``VFIO_REGION_INFO_CAP_SPARSE_MMAP_FDS`` capability is included in the region
+info reply instead. ``VFIO_REGION_INFO_CAP_SPARSE_MMAP`` and
+``VFIO_REGION_INFO_CAP_SPARSE_MMAP_FDS`` cannot both be specified for the same
+region; however, different regions of a device may independently use either
+capability.
 
 .. Note::
    For example, in a virtual NVMe controller, sparse regions can be used so
@@ -509,33 +515,41 @@ format:
 
 Capabilities:
 
-+--------------------+---------+-----------------------------------------------+
-| Name               | Type    | Description                                   |
-+====================+=========+===============================================+
-| max_msg_fds        | number  | Maximum number of file descriptors that can   |
-|                    |         | be received by the sender in one message.     |
-|                    |         | Optional. If not specified then the receiver  |
-|                    |         | must assume a value of ``1``.                 |
-+--------------------+---------+-----------------------------------------------+
-| max_data_xfer_size | number  | Maximum ``count`` for data transfer messages; |
-|                    |         | see `Read and Write Operations`_. Optional,   |
-|                    |         | with a default value of 1048576 bytes.        |
-+--------------------+---------+-----------------------------------------------+
-| max_dma_maps       | number  | Maximum number DMA map windows that can be    |
-|                    |         | valid simultaneously.  Optional, with a       |
-|                    |         | value of 65535 (64k-1).                       |
-+--------------------+---------+-----------------------------------------------+
-| pgsizes            | number  | Page sizes supported in DMA map operations    |
-|                    |         | or'ed together. Optional, with a default      |
-|                    |         | value of supporting only 4k pages.            |
-+--------------------+---------+-----------------------------------------------+
-| twin_socket        | object  | Parameters for twin-socket mode, which        |
-|                    |         | handles server-to-client commands and their   |
-|                    |         | replies on a separate socket. Optional.       |
-+--------------------+---------+-----------------------------------------------+
-| write_multiple     | boolean | ``VFIO_USER_REGION_WRITE_MULTI`` messages     |
-|                    |         | are supported if the value is ``true``.       |
-+--------------------+---------+-----------------------------------------------+
+All capabilities are optional. If a capability is not included in the request
+sent by the client, the server should assume the default values specified in
+the table below:
+
++--------------------+---------+-----------------------------+-----------------------------------------------------------------------+
+| Name               | Type    | Default (if unspecified)    | Description                                                           |
++====================+=========+=============================+=======================================================================+
+| max_msg_fds        | number  | ``1``                       | Maximum number of file descriptors that can                           |
+|                    |         |                             | be received by the sender in one message.                             |
++--------------------+---------+-----------------------------+-----------------------------------------------------------------------+
+| max_data_xfer_size | number  | ``1048576``                 | Maximum ``count`` in bytes for data transfer                          |
+|                    |         |                             | messages; see `Read and Write Operations`_.                           |
++--------------------+---------+-----------------------------+-----------------------------------------------------------------------+
+| max_dma_maps       | number  | ``65535`` (64 KiB - 1)      | Maximum number of :ref:`DMA map <VFIO_USER_DMA_MAP>` windows that can |
+|                    |         |                             | be valid simultaneously.                                              |
++--------------------+---------+-----------------------------+-----------------------------------------------------------------------+
+| pgsizes            | number  | ``4096`` (4 KiB pages only) | Page sizes supported in :ref:`DMA map <VFIO_USER_DMA_MAP>` operations |
+|                    |         |                             | or'ed together.                                                       |
++--------------------+---------+-----------------------------+-----------------------------------------------------------------------+
+| twin_socket        | object  | (empty)                     | Parameters for :ref:`twin-socket mode <twin_socket_mode>`, which      |
+|                    |         |                             | handles server-to-client commands and their replies on a separate     |
+|                    |         |                             | socket.                                                               |
++--------------------+---------+-----------------------------+-----------------------------------------------------------------------+
+| write_multiple     | boolean | ``false``                   | |lit_VFIO_USER_REGION_WRITE_MULTI|_ commands are supported if the     |
+|                    |         |                             | value is ``true``.                                                    |
++--------------------+---------+-----------------------------+-----------------------------------------------------------------------+
+| sparse_mmap_fds    | boolean | ``false``                   | |lit_VFIO_REGION_INFO_CAP_SPARSE_MMAP_FDS|_ capability is supported   |
+|                    |         |                             | if the value is ``true``.                                             |
++--------------------+---------+-----------------------------+-----------------------------------------------------------------------+
+
+.. |lit_VFIO_USER_REGION_WRITE_MULTI| replace:: ``VFIO_USER_REGION_WRITE_MULTI``
+.. _lit_VFIO_USER_REGION_WRITE_MULTI: VFIO_USER_REGION_WRITE_MULTI_
+
+.. |lit_VFIO_REGION_INFO_CAP_SPARSE_MMAP_FDS| replace:: ``VFIO_REGION_INFO_CAP_SPARSE_MMAP_FDS``
+.. _lit_VFIO_REGION_INFO_CAP_SPARSE_MMAP_FDS: `VFIO sparse mmap fds cap header`_
 
 The ``twin_socket`` capability object holds these name/value pairs:
 
@@ -557,6 +571,8 @@ Reply
 
 The same message format is used in the server's reply with the semantics
 described above.
+
+.. _twin_socket_mode:
 
 If and only if the client has indicated support for twin-socket mode by setting
 ``twin_socket.supported`` to true in its capabilities, the server may optionally
@@ -589,6 +605,8 @@ in the reply:
 The twin-socket feature is optional, so some servers may not support it.
 However, for server implementations that do send server-to-client commands it is
 strongly recommended to implement twin-socket support.
+
+.. _VFIO_USER_DMA_MAP:
 
 ``VFIO_USER_DMA_MAP``
 ---------------------
@@ -859,9 +877,11 @@ Reply
   * ``VFIO_REGION_INFO_FLAG_READ`` allows client read access to the region.
   * ``VFIO_REGION_INFO_FLAG_WRITE`` allows client write access to the region.
   * ``VFIO_REGION_INFO_FLAG_MMAP`` specifies the client can mmap() the region.
-    When this flag is set, the reply will include a file descriptor in its
-    meta-data. On ``AF_UNIX`` sockets, the file descriptors will be passed as
-    ``SCM_RIGHTS`` type ancillary data.
+    When this flag is set, the reply will include one or more file descriptors
+    in its meta-data (up to the number of sparse mmap areas when
+    ``VFIO_REGION_INFO_CAP_SPARSE_MMAP_FDS`` is present, or a single file
+    descriptor otherwise). On ``AF_UNIX`` sockets, the file descriptors will be
+    passed as ``SCM_RIGHTS`` type ancillary data.
   * ``VFIO_REGION_INFO_FLAG_CAPS`` indicates additional capabilities found in the
     reply.
 
@@ -948,6 +968,72 @@ VFIO region info cap sparse mmap
 
 The VFIO sparse mmap area is defined in ``<linux/vfio.h>`` (``struct
 vfio_region_info_cap_sparse_mmap``).
+
+
+VFIO sparse mmap fds cap header
+"""""""""""""""""""""""""""""""
+
++----------------------+--------------------------------------+
+| Name                 | Value                                |
++======================+======================================+
+| id                   | VFIO_REGION_INFO_CAP_SPARSE_MMAP_FDS |
++----------------------+--------------------------------------+
+| version              | 0x1                                  |
++----------------------+--------------------------------------+
+| next                 | <next>                               |
++----------------------+--------------------------------------+
+| sparse mmap fds info | VFIO region info sparse mmap fds     |
++----------------------+--------------------------------------+
+
+This capability is defined when a region supports direct access by the client
+via mmap() where different sparse mmap areas are backed by distinct file
+descriptors in the ``SCM_RIGHTS`` ancillary data array. The server may only
+include this capability if the client advertised ``sparse_mmap_fds`` as
+``true`` in ``VFIO_USER_VERSION``. Capability ID
+``VFIO_REGION_INFO_CAP_SPARSE_MMAP_FDS`` is defined as ``0x8001`` to avoid
+clashing with kernel VFIO capabilities.
+
+VFIO region info cap sparse mmap fds
+""""""""""""""""""""""""""""""""""""
+
++-----------+--------+------+
+| Name      | Offset | Size |
++===========+========+======+
+| nr_areas  | 0      | 4    |
++-----------+--------+------+
+| reserved  | 4      | 4    |
++-----------+--------+------+
+| offset    | 8      | 8    |
++-----------+--------+------+
+| fd_offset | 16     | 8    |
++-----------+--------+------+
+| size      | 24     | 8    |
++-----------+--------+------+
+| fd_index  | 32     | 4    |
++-----------+--------+------+
+| pad       | 36     | 4    |
++-----------+--------+------+
+| ...       |        |      |
++-----------+--------+------+
+
+* *nr_areas* is the number of sparse mmap areas in the region.
+* *offset*, *fd_offset*, *size*, and *fd_index* describe a single area that can be
+  mapped by the client. There will be *nr_areas* tuples of offset, fd_offset, size,
+  fd_index, and pad. Sparse mmap areas must not overlap.
+* *offset* specifies the start of the area within the device region (BAR).
+* *fd_offset* specifies the start of the mapping within the backing file descriptor
+  referenced by *fd_index*.
+* *size* specifies the size of the area. Zero-sized areas (*size* equal to 0)
+  are not permitted, and *offset* + *size* must not exceed the region *size*.
+* *fd_index* is the zero-based index into the array of file descriptors
+  received in the ``SCM_RIGHTS`` ancillary data of the
+  ``VFIO_USER_DEVICE_GET_REGION_INFO`` reply message. The number of file
+  descriptors sent in ``SCM_RIGHTS`` must be at least 1 and must not exceed
+  *nr_areas*.
+
+If all sparse mmap areas are backed by a single file descriptor, the server
+may instead send ``VFIO_REGION_INFO_CAP_SPARSE_MMAP`` and exactly one file
+descriptor in ``SCM_RIGHTS`` for compatibility with older clients.
 
 
 ``VFIO_USER_DEVICE_GET_REGION_IO_FDS``
@@ -1501,11 +1587,13 @@ is a client-side choice; servers should be prepared to handle both cases.
 This command message is sent from the client to the server to reset the device.
 Neither the request or reply have a payload.
 
+.. _VFIO_USER_REGION_WRITE_MULTI:
+
 ``VFIO_USER_REGION_WRITE_MULTI``
 --------------------------------
 
 This message can be used to coalesce multiple device write operations
-into a single messgage.  It is only used as an optimization when the
+into a single message.  It is only used as an optimization when the
 outgoing message queue is relatively full.
 
 Request

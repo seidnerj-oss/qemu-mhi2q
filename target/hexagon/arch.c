@@ -20,6 +20,7 @@
 #include "cpu.h"
 #include "fma_emu.h"
 #include "arch.h"
+#include "internal.h"
 #include "macros.h"
 
 #define SF_BIAS        127
@@ -213,10 +214,15 @@ void arch_fpop_start(CPUHexagonState *env)
  */
 #define RAISE_FP_EXCEPTION   do {} while (0)
 #else
- /*
-  * To be implemented.
-  */
-#define RAISE_FP_EXCEPTION   do { g_assert_not_reached(); } while (0)
+/*
+ * Floating point exceptions are taken after the packet that caused them
+ * commits, so pend this one for check_imprecise_exception().
+ */
+#define RAISE_FP_EXCEPTION \
+    do { \
+        env->imprecise_exception = HEX_EVENT_FPTRAP; \
+        env->cause_code = HEX_CAUSE_FPTRAP_CAUSE_BADFLOAT; \
+    } while (0)
 #endif
 
 #define SOFTFLOAT_TEST_FLAG(FLAG, MYF, MYE) \

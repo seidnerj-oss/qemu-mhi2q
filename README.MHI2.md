@@ -6,7 +6,8 @@ The primary branch is `main`. Start with the
 [Audi, Volkswagen and Porsche macOS guide](README.md), which supports source
 ZIPs and shallow clones without a head unit, Pico or QNX SDK.
 
-`main` is based on official QEMU, with a linear MHI2-only patch series.
+`main` is based on official QEMU. The fork's own changes are commits on top, and
+newer QEMU versions come in as merge commits.
 Upstream ROM and test submodule entries are retained. Build dependencies are
 fetched at pinned revisions rather than committed as third-party snapshots.
 See [history reconstruction and validation](tools/mhi2/CONSOLIDATION.md).
