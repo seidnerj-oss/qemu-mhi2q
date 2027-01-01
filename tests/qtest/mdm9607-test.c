@@ -23,6 +23,7 @@
 #define CLK_BRANCH_FIRST 0x0418107c
 #define CLK_BRANCH_LAST 0x04181088
 #define GDSC_REG        0x042f801c
+#define GNSS_CLOCK      0x042f8000
 #define COPROC_POWER    0x040800f0
 #define COPROC_STATUS   0x040800f4
 #define RADIO_FLAGS     0x0430ffc0
@@ -168,6 +169,16 @@ static void test_power_switch(void)
     g_assert_cmphex(readl(GDSC_REG), ==, 0xa03330e4);
     writel(GDSC_REG, readl(GDSC_REG) | 1);
     g_assert_cmphex(readl(GDSC_REG), ==, 0x003330e5);
+}
+
+/* Guests wait until the clock has stopped or runs again. */
+static void test_gnss_clock(void)
+{
+    g_assert_cmphex(readl(GNSS_CLOCK), ==, 0x02000000);
+    writel(GNSS_CLOCK, 0x4ffd);
+    g_assert_cmphex(readl(GNSS_CLOCK), ==, 0x4ffd);
+    writel(GNSS_CLOCK, 0x4ff5);
+    g_assert_cmphex(readl(GNSS_CLOCK), ==, 0x02004ff5);
 }
 
 /* The status of the DSP's coprocessor follows its power bit. */
@@ -711,6 +722,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/switch", test_switch);
     qtest_add_func("/mdm9607/clk-branch", test_clk_branch);
     qtest_add_func("/mdm9607/power-switch", test_power_switch);
+    qtest_add_func("/mdm9607/gnss-clock", test_gnss_clock);
     qtest_add_func("/mdm9607/coprocessor-power", test_coprocessor_power);
     qtest_add_func("/mdm9607/radio-processor", test_radio_processor);
     qtest_add_func("/mdm9607/power-sequencer", test_power_sequencer);

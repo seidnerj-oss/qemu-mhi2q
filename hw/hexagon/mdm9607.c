@@ -155,6 +155,7 @@ static const struct {
      */
     { 0x04130004, 0x20000000 },
     { 0x042f801c, 0x00000001 }, /* the satellite positioning block is off */
+    { 0x042f8000, 0x02000000 }, /* and the clock that it can stop runs */
 };
 
 /*
@@ -202,6 +203,14 @@ static bool pll_is_on(uint32_t mode)
 #define GDSC_STATUS_SHIFT       27
 #define GDSC_STATUS_LENGTH      5
 #define GDSC_STATUS_ON          (1 << 4 | 4)
+
+/*
+ * The clock control of the same block.  Bit 3 stops a clock, and bit 25
+ * reports that it runs.  Guests wait for the report after each change.
+ */
+#define GNSS_CLOCK              0x042f8000
+#define GNSS_CLOCK_STOP_SHIFT   3
+#define GNSS_CLOCK_RUNS_SHIFT   25
 
 /*
  * The power control of the DSP's coprocessor, which is not modeled.  Bit 24
@@ -354,6 +363,10 @@ static void stub_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     if (reg == GDSC_REG) {
         w->val = deposit32(w->val, GDSC_STATUS_SHIFT, GDSC_STATUS_LENGTH,
                            w->val & GDSC_OFF ? 0 : GDSC_STATUS_ON);
+    }
+    if (reg == GNSS_CLOCK) {
+        w->val = deposit32(w->val, GNSS_CLOCK_RUNS_SHIFT, 1,
+                           !extract32(w->val, GNSS_CLOCK_STOP_SHIFT, 1));
     }
     if (reg == COPROC_POWER) {
         stub_word(opaque, COPROC_STATUS)->val =

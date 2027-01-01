@@ -86,7 +86,8 @@ only check them against a limit or a list of values that they know:
   with four execution environments, and the number of their pipes
 - the ID of the flash chip
 - the number with which the power switch of the satellite positioning block
-  reports that it is on
+  reports that it is on, and the bits with which a clock of that block is
+  stopped and reports that it runs
 - the status with which the DSP's coprocessor reports that it has power; the
   coprocessor itself is not modeled
 
