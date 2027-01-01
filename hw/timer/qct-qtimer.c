@@ -40,6 +40,8 @@
 
 #define QCT_QTIMER_CNTPCT_LO (0x000)
 #define QCT_QTIMER_CNTPCT_HI (0x004)
+#define QCT_QTIMER_CNTVCT_LO (0x008)
+#define QCT_QTIMER_CNTVCT_HI (0x00c)
 #define QCT_QTIMER_CNT_FREQ (0x010)
 #define QCT_QTIMER_CNTPL0ACR (0x014)
 #define QCT_QTIMER_CNTPL0ACR_PL0CTEN (1 << 9)
@@ -304,6 +306,11 @@ static bool access_ok(QCTHextimerState *s, uint32_t reg_offset, uint32_t view)
         acr = QCT_QTIMER_AC_CNTACR_RPCT;
         pl0acr = QCT_QTIMER_CNTPL0ACR_PL0PCTEN;
         break;
+    case QCT_QTIMER_CNTVCT_LO:
+    case QCT_QTIMER_CNTVCT_HI:
+        acr = QCT_QTIMER_AC_CNTACR_RPVCT;
+        pl0acr = QCT_QTIMER_CNTPL0ACR_PL0VCTEN;
+        break;
     case QCT_QTIMER_CNTP_CVAL_LO:
     case QCT_QTIMER_CNTP_CVAL_HI:
     case QCT_QTIMER_CNTP_TVAL:
@@ -359,9 +366,12 @@ static MemTxResult hex_timer_read(void *opaque, hwaddr offset, uint64_t *data,
         /* HI half is 24-bit per TRM; bits [31:24] are reserved. */
         *data = extract64(s->cntval, 32, QCT_QTIMER_CNT_HI_BITS);
         return MEMTX_OK;
+    /* The virtual offset is not modeled, so it is always 0. */
+    case QCT_QTIMER_CNTVCT_LO:
     case QCT_QTIMER_CNTPCT_LO:
         *data = extract64(hex_timer_now(s), 0, 32);
         return MEMTX_OK;
+    case QCT_QTIMER_CNTVCT_HI:
     case QCT_QTIMER_CNTPCT_HI:
         *data = extract64(hex_timer_now(s), 32, QCT_QTIMER_CNT_HI_BITS);
         return MEMTX_OK;
