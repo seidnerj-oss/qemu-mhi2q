@@ -19,6 +19,8 @@
 #define PLL_MODE        0x04080200
 #define OLD_PLL_MODE    0x04181020
 #define BUS_CLOCK_CFG   0x0418110c
+#define SAW2_ID         0x04130004
+#define SAW2_SEQ        0x04130400
 #define SMEM_BASE       0x87d00000
 #define SMEM_SIZE       0x00100000
 #define SMEM_INFO_REG   0x0193d000
@@ -124,6 +126,16 @@ static void test_rcg(void)
         g_assert_cmphex(readl(cmd[i]), ==, 2);
         g_assert_cmphex(readl(cmd[i] + 4), ==, 0x101);
     }
+}
+
+/* Guests check that their sequence fits before they write it. */
+static void test_power_sequencer(void)
+{
+    uint32_t last = (readl(SAW2_ID) >> 24) - 1;
+
+    g_assert_cmpuint(last, ==, 31);
+    writel(SAW2_SEQ + 4 * last, 0x12345678);
+    g_assert_cmphex(readl(SAW2_SEQ + 4 * last), ==, 0x12345678);
 }
 
 /* This core has no vector registers to print. */
@@ -524,6 +536,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/unmodeled-narrow", test_unmodeled_narrow);
     qtest_add_func("/mdm9607/pll", test_pll);
     qtest_add_func("/mdm9607/rcg", test_rcg);
+    qtest_add_func("/mdm9607/power-sequencer", test_power_sequencer);
     qtest_add_func("/mdm9607/info-registers", test_info_registers);
     qtest_add_func("/mdm9607/shared-memory", test_shared_memory);
     qtest_add_func("/mdm9607/rpm-channel", test_rpm_channel);

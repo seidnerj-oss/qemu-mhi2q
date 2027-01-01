@@ -115,6 +115,12 @@ static const struct {
      * and then set the clock themselves.
      */
     { 0x0418110c, 0x00000001 },
+    /*
+     * The power sequencer (SAW2) of the DSP: bits 31:24 hold the number of
+     * words in its sequence memory.  32 is an assumption.  Guests only check
+     * that their sequence fits.
+     */
+    { 0x04130004, 0x20000000 },
 };
 
 /*

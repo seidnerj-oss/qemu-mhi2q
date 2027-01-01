@@ -40,18 +40,26 @@ Firmware choices are listed in :doc:`cdsp`.
 The modem DSP machine (``mdm9607-modem``)
 -----------------------------------------
 
-``mdm9607-modem`` models the Hexagon v55 modem DSP of the MDM9x07 family,
-with three hardware threads. Only the interrupt controller, the timer, the
-tightly coupled memory, the random number generator and the bus to the power
-management chip are modeled. That chip is a PM8019 that stores what is written
-to its registers but does nothing else. Every other
-device address returns the last value written to it, except that PLLs
-report that they have locked and clock generators finish their updates, and ``-d unimp`` lists
-the accesses. Some configuration table entries are assumptions, marked as such
-in the source. Pass the guest as an ELF image with ``-kernel``. With
-``-kernel``, the machine also prepares the shared memory that a boot loader
-would leave behind: a heap with its header, and the register that holds its
-address. The heap already has the channel to the power management processor,
-because the guest waits for it. Requests for regulators, clocks and bus
-bandwidth are acknowledged there but change nothing; ``-d unimp`` lists the
-requests that get no answer. No other processor is modeled.
+``mdm9607-modem`` models the Hexagon v55 modem DSP of the MDM9x07 family, with
+three hardware threads. Only the interrupt controller, the timer, the tightly
+coupled memory, the random number generator and the bus to the power management
+chip are modeled. That chip is a PM8019 that stores what is written to its
+registers but does nothing else. Every other device address returns the last
+value written to it, except that PLLs report that they have locked and clock
+generators finish their updates, and ``-d unimp`` lists the accesses. Pass the
+guest as an ELF image with ``-kernel``. With ``-kernel``, the machine also
+prepares the shared memory that a boot loader would leave behind: a heap with
+its header, and the register that holds its address. The heap already has the
+channel to the power management processor, because the guest waits for it.
+Requests for regulators, clocks and bus bandwidth are acknowledged there but
+change nothing; ``-d unimp`` lists the requests that get no answer. No other
+processor is modeled.
+
+These values are assumptions, because no public document gives them. Guests
+only check them against a limit or a list of values that they know:
+
+- the exact revision of the core
+- the entries marked "assumed" in the configuration table
+  (``machine_cfg_v55_mdm9607.h.inc``)
+- the setting of the modem's bus clock at start: the undivided 19.2 MHz crystal
+- the size of the sequence memory of the DSP's power sequencer: 32 words
