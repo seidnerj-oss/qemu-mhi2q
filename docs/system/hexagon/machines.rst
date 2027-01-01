@@ -103,7 +103,10 @@ only check them against a limit or a list of values that they know:
   reports that it is on, and the bits with which a clock of that block is
   stopped and reports that it runs
 - the status with which the DSP's coprocessor reports that it has power; the
-  coprocessor itself is not modeled
+  coprocessor itself is not modeled. A guest that runs an instruction of the
+  coprocessor stops there, unless the user replaces that instruction with a
+  ``nop``, for example with ``-device loader,addr=...,data=0x7f004000,data-len=4``.
+  The guest then runs changed code, so name the change with any result
 
 These are ordinary values that guests can see:
 
