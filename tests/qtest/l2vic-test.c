@@ -229,6 +229,34 @@ static void test_l2vic_irq_outputs(uint64_t base)
     l2vic_write32(base, L2VIC_INT_GRPn_3, 0);
 }
 
+/* A clear drops an edge that waits for its delivery, and no other line. */
+static void test_l2vic_clear_pending(uint64_t base)
+{
+    l2vic_write32(base, L2VIC_INT_ENABLE_CLEARn, 0xFFFFFFFF);
+    l2vic_write32(base, L2VIC_INT_TYPEn, 0xFFFFFFFF);
+    l2vic_write32(base, L2VIC_INT_PENDINGn, 0);
+    l2vic_write32(base, L2VIC_SOFT_INTn, 0x6);
+    g_assert_cmphex(l2vic_read32(base, L2VIC_INT_PENDINGn), ==, 0x6);
+    l2vic_write32(base, L2VIC_INT_CLEARn, 0x2);
+    g_assert_cmphex(l2vic_read32(base, L2VIC_INT_PENDINGn), ==, 0x4);
+
+    /* Nothing is left to deliver for that line. */
+    l2vic_write32(base, L2VIC_INT_ENABLE_SETn, 0x2);
+    g_assert_cmphex(l2vic_read32(base, L2VIC_INT_STATUSn), ==, 0);
+    l2vic_write32(base, L2VIC_INT_ENABLE_SETn, 0x4);
+    g_assert_cmphex(l2vic_read32(base, L2VIC_INT_STATUSn), ==, 0x4);
+    l2vic_write32(base, L2VIC_INT_CLEARn, 0x4);
+
+    /* A level follows its line. */
+    l2vic_write32(base, L2VIC_SOFT_INTn, 0x2);
+    l2vic_write32(base, L2VIC_INT_TYPEn, 0);
+    l2vic_write32(base, L2VIC_INT_ENABLE_CLEARn, 0xFFFFFFFF);
+    l2vic_write32(base, L2VIC_INT_PENDINGn, 0x2);
+    l2vic_write32(base, L2VIC_INT_CLEARn, 0x2);
+    g_assert_cmphex(l2vic_read32(base, L2VIC_INT_PENDINGn), ==, 0x2);
+    l2vic_write32(base, L2VIC_INT_PENDINGn, 0);
+}
+
 static void test_l2vic_on_machine(gconstpointer data)
 {
     const L2VICMachineCfg *mc = data;
@@ -241,6 +269,7 @@ static void test_l2vic_on_machine(gconstpointer data)
     test_l2vic_interrupt_enable(base);
     test_l2vic_basic_functionality(base);
     test_l2vic_irq_outputs(base);
+    test_l2vic_clear_pending(base);
 
     qtest_end();
 }

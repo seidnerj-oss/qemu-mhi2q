@@ -338,6 +338,17 @@ static void l2vic_write(void *opaque, hwaddr offset, uint64_t val,
                       __func__, offset);
     }
 
+    /*
+     * INT_CLEAR also drops an edge that is latched but not delivered yet.  A
+     * guest thread that serves an interrupt checks for the next one itself.
+     */
+    if (offset >= L2VIC_INT_CLEARn &&
+        offset < L2VIC_INT_CLEARn + L2VIC_REG_RANGE_SIZE) {
+        int slice = (offset - L2VIC_INT_CLEARn) >> 2;
+
+        s->int_pending[slice] &= ~((uint32_t)val & s->int_type[slice]);
+    }
+
     /* SOFT_INT also sets pending for edge-triggered interrupts */
     if (offset >= L2VIC_SOFT_INTn &&
         offset < L2VIC_SOFT_INTn + L2VIC_REG_RANGE_SIZE && val) {
