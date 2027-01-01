@@ -70,6 +70,15 @@ static void test_unmodeled_narrow(void)
     g_assert_cmphex(readl(reg), ==, 0xbbccaa11);
 }
 
+/* This core has no vector registers to print. */
+static void test_info_registers(void)
+{
+    g_autofree char *out = qtest_hmp(global_qtest, "info registers -a");
+
+    g_assert_nonnull(strstr(out, "General Purpose Registers"));
+    g_assert_null(strstr(out, "Vector Registers"));
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -79,6 +88,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/prng", test_prng);
     qtest_add_func("/mdm9607/unmodeled", test_unmodeled);
     qtest_add_func("/mdm9607/unmodeled-narrow", test_unmodeled_narrow);
+    qtest_add_func("/mdm9607/info-registers", test_info_registers);
     qtest_start("-machine mdm9607-modem");
     ret = g_test_run();
     qtest_end();
