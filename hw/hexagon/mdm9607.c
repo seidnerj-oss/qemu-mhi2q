@@ -374,9 +374,14 @@ typedef struct QEMU_PACKED RpmReply {
     uint32_t msg_id;
 } RpmReply;
 
-/* Regulators, clocks and bus ports, by the names that Linux uses */
+/*
+ * Regulators, clocks and bus ports, by the names that Linux uses.  "blat" is
+ * the latency that a bus port needs; guests send it like its bandwidth, and
+ * only wait for the acknowledgment.
+ */
 static const char rpm_resources[][5] = {
     "smpa", "ldoa", "clk0", "clk1", "clk2", "clka", "qpic", "bmas", "bslv",
+    "blat",
 };
 
 /* The processor-to-processor interrupt register: one bit for each receiver */

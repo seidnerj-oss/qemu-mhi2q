@@ -299,6 +299,7 @@ enum { SMD_STATE = 0, SMD_HEAD_MOVED = 20, SMD_TAIL_MOVED = 24,
 #define L2VIC_PENDING1  0x04110504
 #define RPM_REQ         0x00716572 /* "req" */
 #define RPM_SMPA        0x61706d73 /* "smpa" */
+#define RPM_BLAT        0x74616c62 /* "blat" */
 #define RPM_MSG_ID      0x2367736d /* "msg#" */
 
 typedef struct RpmChannel {
@@ -414,7 +415,7 @@ static void test_rpm_requests(void)
     rpm_queue(&c, 0x00646172, 0, RPM_SMPA, 100);
     rpm_queue(&c, RPM_REQ, 2, RPM_SMPA, 101);
     rpm_queue(&c, RPM_REQ, 0, 0x21212121, 102);
-    rpm_queue(&c, RPM_REQ, 0, RPM_SMPA, 103);
+    rpm_queue(&c, RPM_REQ, 0, RPM_BLAT, 103);
     g_assert_true(rpm_ring(&c));
     rpm_check_reply(&c, 103);
     rpm_check_empty(&c);
