@@ -245,6 +245,7 @@ static bool decode_opcode_can_jump(int opcode)
         (opcode == J2_trap1) ||
         (opcode == J2_trap2) ||
         (opcode == J2_rte) ||
+        (opcode == J2_rteunlock) ||
         (opcode == J2_pause)) {
         /* Exception to A_JUMP attribute */
         if (opcode == J4_hintjumpr) {
@@ -429,7 +430,8 @@ static void decode_shuffle_for_execution(Packet *packet)
      */
 #if !defined(CONFIG_USER_ONLY)
     for (i = 0; i < last_insn; i++) {
-        if (packet->insn[i].opcode == J2_rte) {
+        if (packet->insn[i].opcode == J2_rte ||
+            packet->insn[i].opcode == J2_rteunlock) {
             decode_send_insn_to(packet, i, last_insn);
             break;
         }
@@ -830,6 +832,16 @@ int decode_packet(DisasContext *ctx, int max_words, const uint32_t *words,
     if (!end_of_packet) {
         /* Ran out of words! */
         return 0;
+    }
+
+    /* unpause (v73 and later) reuses the encoding of rteunlock (before v60) */
+    if (ctx->hex_def->hex_version < HEX_VER_V60) {
+        for (i = 0; i < num_insns; i++) {
+            if (pkt->insn[i].opcode == J2_unpause) {
+                pkt->insn[i].opcode = J2_rteunlock;
+                pkt->insn[i].generate = opcode_genptr[J2_rteunlock];
+            }
+        }
     }
 
     /*

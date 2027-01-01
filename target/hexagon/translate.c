@@ -461,6 +461,7 @@ static bool pkt_ends_tb(Packet *pkt)
         check_for_opcode(pkt, Y2_k0unlock) ||
         check_for_opcode(pkt, Y2_tlblock) ||
         check_for_opcode(pkt, Y2_tlbunlock) ||
+        check_for_opcode(pkt, J2_rteunlock) ||
         check_for_opcode(pkt, Y2_break) ||
         check_for_opcode(pkt, Y2_isync) ||
         check_for_opcode(pkt, Y2_syncht) ||

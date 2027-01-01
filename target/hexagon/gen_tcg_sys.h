@@ -152,4 +152,14 @@
         gen_jumpr(ctx, hex_t_sreg[HEX_SREG_ELR]); \
     } while (0)
 
+/*
+ * rteunlock (v5x only)
+ *     Release the TLB lock, then return from exception
+ */
+#define fGEN_TCG_J2_rteunlock(SHORTCODE) \
+    do { \
+        gen_helper_Y2_tlbunlock(tcg_env); \
+        fGEN_TCG_J2_rte(SHORTCODE); \
+    } while (0)
+
 #endif

@@ -25,5 +25,6 @@ extern int hex_tlb_check_overlap(CPUHexagonState *env, uint64_t entry,
                                  uint64_t index);
 extern void hex_tlb_lock(CPUHexagonState *env, uint32_t PC);
 extern void hex_tlb_unlock(CPUHexagonState *env);
+bool hex_tlb_lock_on_miss(CPUHexagonState *env);
 void hexagon_dump_mmu(MonitorHMP *hmp, CPUHexagonState *env);
 #endif

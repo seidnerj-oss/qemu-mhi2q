@@ -114,7 +114,7 @@ immextre = re.compile(r"f(MUST_)?IMMEXT[(]([UuSsRr])")
 
 
 def is_cond_jump(tag):
-    if tag == "J2_rte":
+    if tag in ("J2_rte", "J2_rteunlock"):
         return False
     if "A_HWLOOP0_END" in attribdict[tag] or "A_HWLOOP1_END" in attribdict[tag]:
         return False

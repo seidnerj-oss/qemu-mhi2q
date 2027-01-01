@@ -67,6 +67,13 @@ fHIDE(CALLBACK(thread->processor_ptr->options->rte_callback,
 fCLEAR_RTE_EX();
 fBRANCH(fREAD_ELR(),COF_TYPE_RTE);})
 
+Q6INSN(J2_rteunlock,  "rteunlock", ATTRIBS(A_PRIV,A_NOTE_PRIV,A_NO_TIMING_LOG),
+"Unlock TLB and Return from Exception",
+{
+fCLEAR_TLB_LOCK();
+fCLEAR_RTE_EX();
+fBRANCH(fREAD_ELR(),COF_TYPE_RTE);})
+
 
 /********************************************/
 /* Interrupt Management                     */

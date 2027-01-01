@@ -882,6 +882,13 @@ void hexagon_cpu_do_interrupt(CPUState *cs)
         }
         env->cause_code = HEX_CAUSE_DOUBLE_EXCEPT;
         cs->exception_index = HEX_EVENT_PRECISE;
+    } else if ((cs->exception_index == HEX_EVENT_TLB_MISS_X ||
+                cs->exception_index == HEX_EVENT_TLB_MISS_RW) &&
+               cpu->cfg.hex_def->hex_version < HEX_VER_V60 &&
+               !hex_tlb_lock_on_miss(env)) {
+        /* PC still points at the access: let the owner run, then retry. */
+        cpu_exit(cs);
+        return;
     }
 
     switch (cs->exception_index) {

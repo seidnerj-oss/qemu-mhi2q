@@ -224,6 +224,34 @@ void hex_tlb_lock(CPUHexagonState *env, uint32_t PC)
     }
 }
 
+/*
+ * Before v60 a TLB miss takes the TLB lock in hardware, and the handler
+ * releases it with rteunlock or tlbunlock.  Returns false if another thread
+ * holds the lock: the caller must then retry the access instead of entering
+ * the handler.
+ */
+bool hex_tlb_lock_on_miss(CPUHexagonState *env)
+{
+    g_assert(bql_locked());
+
+    HexagonCPU *cpu = env_archcpu(env);
+    uint32_t syscfg = cpu->globalregs ?
+        hexagon_globalreg_read(cpu->globalregs, HEX_SREG_SYSCFG,
+                               env->threadId) : 0;
+
+    if (env->tlb_lock_state == HEX_LOCK_OWNER) {
+        return true;
+    }
+    if (GET_SYSCFG_FIELD(SYSCFG_TLBLOCK, syscfg) &&
+        env->tlb_lock_state != HEX_LOCK_QUEUED) {
+        return false;
+    }
+    env->tlb_lock_count++;
+    env->tlb_lock_state = HEX_LOCK_OWNER;
+    SET_SYSCFG_FIELD(env, SYSCFG_TLBLOCK, 1);
+    return true;
+}
+
 void hex_tlb_unlock(CPUHexagonState *env)
 {
     BQL_LOCK_GUARD();
