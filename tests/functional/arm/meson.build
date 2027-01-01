@@ -33,6 +33,7 @@ test_arm_timeouts = {
 tests_arm_system_quick = [
   'mhi2q',
   'migration',
+  'sev_wfe',
 ]
 
 tests_arm_system_thorough = [
