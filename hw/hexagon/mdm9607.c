@@ -180,6 +180,14 @@ static bool pll_is_on(uint32_t mode)
 }
 
 /*
+ * A switch of a modem block: bit 0 turns it on, and bit 16 reports that it is.
+ * Guests wait for the report and stop without it.
+ */
+#define SWITCH_REG              0x0418009c
+#define SWITCH_ON               BIT(0)
+#define SWITCH_IS_ON_SHIFT      16
+
+/*
  * Command registers of root clock generators, in ascending order.  They take a
  * new configuration at once.  See the "rcg2" clocks of Linux.
  */
@@ -259,6 +267,10 @@ static void stub_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
             stub_word(opaque, reg + OLD_PLL_STATUS)->val =
                 pll_is_on(w->val) ? OLD_PLL_LOCK : 0;
         }
+    }
+    if (reg == SWITCH_REG) {
+        w->val = deposit32(w->val, SWITCH_IS_ON_SHIFT, 1,
+                           !!(w->val & SWITCH_ON));
     }
     if (bsearch(&reg, stub_rcgs, ARRAY_SIZE(stub_rcgs), sizeof(reg),
                 compare_addr)) {

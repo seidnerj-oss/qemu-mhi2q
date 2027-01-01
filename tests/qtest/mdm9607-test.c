@@ -19,6 +19,7 @@
 #define PLL_MODE        0x04080200
 #define OLD_PLL_MODE    0x04181020
 #define BUS_CLOCK_CFG   0x0418110c
+#define SWITCH          0x0418009c
 #define SAW2_ID         0x04130004
 #define SAW2_SEQ        0x04130400
 #define SMEM_BASE       0x87d00000
@@ -126,6 +127,16 @@ static void test_rcg(void)
         g_assert_cmphex(readl(cmd[i]), ==, 2);
         g_assert_cmphex(readl(cmd[i] + 4), ==, 0x101);
     }
+}
+
+/* A modem block reports that it is on. */
+static void test_switch(void)
+{
+    g_assert_cmphex(readl(SWITCH), ==, 0);
+    writel(SWITCH, 1);
+    g_assert_cmphex(readl(SWITCH), ==, 0x10001);
+    writel(SWITCH, 0);
+    g_assert_cmphex(readl(SWITCH), ==, 0);
 }
 
 /* Guests check that their sequence fits before they write it. */
@@ -604,6 +615,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/unmodeled-narrow", test_unmodeled_narrow);
     qtest_add_func("/mdm9607/pll", test_pll);
     qtest_add_func("/mdm9607/rcg", test_rcg);
+    qtest_add_func("/mdm9607/switch", test_switch);
     qtest_add_func("/mdm9607/power-sequencer", test_power_sequencer);
     qtest_add_func("/mdm9607/info-registers", test_info_registers);
     qtest_add_func("/mdm9607/shared-memory", test_shared_memory);
