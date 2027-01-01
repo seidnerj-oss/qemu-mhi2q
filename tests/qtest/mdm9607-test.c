@@ -324,14 +324,22 @@ static void test_rpm_channel(void)
 
     unlink(kernel);
     table = smem_item(qts, 13, 64 * 32);
-    /* Entry 0 stays free for the data channel, which always has number 0. */
-    qtest_memread(qts, table + 32, name, sizeof(name));
-    g_assert_cmpstr(name, ==, "rpm_requests");
-    g_assert_cmpuint(qtest_readl(qts, table + 32 + 20), ==, 1);
-    g_assert_cmphex(qtest_readl(qts, table + 32 + 24), ==, 16 | 1 << 9);
-    g_assert_cmpuint(qtest_readl(qts, table + 32 + 28), ==, 1);
+    /*
+     * Entry 0 stays free for the data channel, which always has number 0.  The
+     * modem has the next one, and the application processor the one after it.
+     */
+    for (int i = 1; i <= 2; i++) {
+        uint32_t entry = table + i * 32;
+
+        qtest_memread(qts, entry, name, sizeof(name));
+        g_assert_cmpstr(name, ==, "rpm_requests");
+        g_assert_cmpuint(qtest_readl(qts, entry + 20), ==, i);
+        g_assert_cmphex(qtest_readl(qts, entry + 24), ==,
+                        (i == 1 ? 16 : 15) | 1 << 9);
+        g_assert_cmpuint(qtest_readl(qts, entry + 28), ==, 1);
+    }
     for (int i = 0; i < 64 * 32; i += 4) {
-        if (i / 32 != 1) {
+        if (i / 32 != 1 && i / 32 != 2) {
             g_assert_cmphex(qtest_readl(qts, table + i), ==, 0);
         }
     }

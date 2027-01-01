@@ -14,6 +14,7 @@ config HEX_MDM9607
     select QCOM_CRYPTO
     select QCOM_QPIC_NAND
     select QCOM_SMD_PEER
+    select QCOM_SMEM
     select QCOM_SPMI_PMIC_ARB
 
 config HEX_BOARD

@@ -356,6 +356,9 @@ config QCOM_QDSP6SS_CLK
 config QCOM_CRYPTO
     bool
 
+config QCOM_SMEM
+    bool
+
 config QCOM_SMD_PEER
     bool
 

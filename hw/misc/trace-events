@@ -490,3 +490,6 @@ qcom_spmi_transaction(const char *dir, unsigned slave, unsigned reg, unsigned le
 # qcom-smd-peer.c
 qcom_smd_peer_state(const char *channel, bool open) "%s open %d"
 qcom_smd_peer_data(const char *channel, const char *direction, uint32_t length) "%s %s the guest: %u bytes"
+
+# qcom-smem.c
+qcom_smd_rpm_request(uint32_t msg_id, uint32_t set, uint32_t type, uint32_t id, uint32_t length, bool known) "msg %u set %u type 0x%08x id %u length %u known %d"
