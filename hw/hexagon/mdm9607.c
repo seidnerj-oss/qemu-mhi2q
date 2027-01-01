@@ -90,6 +90,10 @@ static const MemoryRegionOps prng_ops = {
 #define SPMI_CORE_BASE          0x0200f000
 #define SPMI_CHNLS_BASE         0x02400000
 #define SPMI_OBSRVR_BASE        0x02c00000
+#define SPMI_INTR_BASE          0x03800000
+#define SPMI_CNFG_BASE          0x0200a000
+#define SPMI_L2VIC_IRQ          75
+#define SPMI_EE_MODEM           2
 
 /* Catch-all for devices that are not modeled */
 typedef struct StubWord {
@@ -667,10 +671,14 @@ static void mdm9607_init(MachineState *ms)
     memory_region_add_subregion(get_system_memory(), IPC_BASE, &mms->ipc);
 
     spmi = SYS_BUS_DEVICE(qdev_new(TYPE_QCOM_SPMI_PMIC_ARB));
+    qdev_prop_set_uint8(DEVICE(spmi), "owner", SPMI_EE_MODEM);
     sysbus_realize_and_unref(spmi, &error_fatal);
     sysbus_mmio_map(spmi, 0, SPMI_CORE_BASE);
     sysbus_mmio_map(spmi, 1, SPMI_CHNLS_BASE);
     sysbus_mmio_map(spmi, 2, SPMI_OBSRVR_BASE);
+    sysbus_mmio_map(spmi, 3, SPMI_INTR_BASE);
+    sysbus_mmio_map(spmi, 4, SPMI_CNFG_BASE);
+    sysbus_connect_irq(spmi, 0, qdev_get_gpio_in(hms->l2vic, SPMI_L2VIC_IRQ));
 
     for (int i = 0; i < MDM9607_THREADS; i++) {
         cpus[i] = HEXAGON_CPU(object_new(ms->cpu_type));

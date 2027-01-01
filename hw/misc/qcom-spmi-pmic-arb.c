@@ -5,10 +5,15 @@
  * channel table in the core registers says which one.  A write to the command
  * register of a channel runs a transaction of up to 8 bytes, which completes
  * at once here.  The PMIC has an identity and stores what is written to it;
- * its regulators, clocks and converters do nothing.
+ * its regulators and clocks do nothing.  Its two voltage converters measure
+ * fixed voltages and raise an interrupt after each conversion.
  *
- * The register layout is that of the "qcom,spmi-pmic-arb" driver of Linux.
- * Not modeled: interrupts from the PMIC, and channel ownership.
+ * A peripheral has up to 8 interrupts.  The arbiter collects them for each
+ * channel, and tells the execution environment that owns the channel.  Here
+ * one environment, which the board selects, owns all of them.
+ *
+ * The register layouts are those of the "qcom,spmi-pmic-arb" and
+ * "qcom,spmi-vadc" drivers of Linux.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -16,6 +21,8 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 #include "qemu/log.h"
+#include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
 #include "hw/misc/qcom-spmi-pmic-arb.h"
 #include "migration/vmstate.h"
@@ -29,6 +36,17 @@
 /* Each channel has a page for every execution environment. */
 #define EE_SIZE             0x1000
 #define CHNLS_SIZE          0x800000
+
+/* Interrupts: a page for each channel, then the summary of each environment */
+#define INTR_SIZE           0x200000
+#define INTR_ENABLE         0x0
+#define INTR_ENABLE_BIT     BIT(0)
+#define INTR_STATUS         0x4
+#define INTR_CLEAR          0x8
+#define INTR_SUMMARY        0x100000
+
+#define CNFG_SIZE           0x2100
+#define CNFG_OWNER          0x700
 
 #define CHAN_CMD            0x00
 #define CHAN_CONFIG         0x04
@@ -53,7 +71,17 @@ enum {
 };
 
 /* Registers 0 to 5 of a peripheral hold its revision and type. */
+#define PERIPH_TYPE         0x04
+#define PERIPH_SUBTYPE      0x05
 #define PERIPH_RO_REGS      6
+
+/* The interrupt registers of a peripheral, one bit for each interrupt */
+#define PERIPH_INT_RT_STS   0x10
+#define PERIPH_INT_CLR      0x14
+#define PERIPH_INT_EN_SET   0x15
+#define PERIPH_INT_EN_CLR   0x16
+#define PERIPH_INT_LATCHED  0x18
+#define PERIPH_INT_PENDING  0x19
 
 #define PMIC_TYPE           0x104
 #define PMIC_TYPE_QCOM      0x51
@@ -62,6 +90,30 @@ enum {
 #define PMIC_REV4           0x103
 
 #define PPID(slave, periph) ((slave) << 8 | (periph))
+#define PPID_VADC_FIRST     PPID(0, 0x31)
+#define PPID_VADC_LAST      PPID(0, 0x32)
+
+/* Voltage converters */
+#define VADC_TYPE           8
+#define VADC_SUBTYPE        1
+#define VADC_STATUS1        0x08
+#define VADC_STATUS1_EOC    BIT(0)
+#define VADC_STATUS2        0x09
+#define VADC_MODE_CTL       0x40
+#define VADC_MODE_MASK      0x18
+#define VADC_EN_CTL1        0x46
+#define VADC_EN             BIT(7)
+#define VADC_CH_SEL         0x48
+#define VADC_CONV_REQ       0x52
+#define VADC_CONV_REQ_SET   BIT(7)
+#define VADC_DATA0          0x60
+#define VADC_DATA1          0x61
+#define VADC_INT_EOC        BIT(0)
+
+/* Results for 0 V and for the supply of the converter */
+#define VADC_CODE_MIN       0x6000
+#define VADC_CODE_MAX       0xa800
+#define VADC_SUPPLY_MV      1800
 
 /* The peripherals of the PM8019, one channel each */
 static const struct {
@@ -70,7 +122,7 @@ static const struct {
 } pm8019_periphs[] = {
     { PPID(0, 0x01), PPID(0, 0x01) },   /* identity */
     { PPID(0, 0x08), PPID(0, 0x08) },   /* power on */
-    { PPID(0, 0x31), PPID(0, 0x31) },   /* voltage ADC */
+    { PPID_VADC_FIRST, PPID_VADC_LAST },/* voltage ADC, and that of the modem */
     { PPID(0, 0x34), PPID(0, 0x34) },   /* ADC thermal monitor */
     { PPID(0, 0x5b), PPID(0, 0x5d) },   /* clock dividers */
     { PPID(0, 0x60), PPID(0, 0x61) },   /* real-time clock */
@@ -92,6 +144,133 @@ static uint16_t channel_ppid(unsigned chan)
         chan -= count;
     }
     return 0;
+}
+
+static unsigned ppid_channel(uint16_t ppid)
+{
+    unsigned chan = 0;
+
+    while (channel_ppid(chan) != ppid) {
+        chan++;
+        assert(chan < QCOM_SPMI_CHANNELS);
+    }
+    return chan;
+}
+
+static bool channel_irq(const QcomSpmiPmicArbState *s, unsigned chan)
+{
+    return s->intr_status[chan] && (s->intr_enable[chan] & INTR_ENABLE_BIT);
+}
+
+static void update_irq(QcomSpmiPmicArbState *s)
+{
+    bool level = false;
+
+    for (unsigned i = 0; i < QCOM_SPMI_CHANNELS; i++) {
+        level |= channel_irq(s, i);
+    }
+    qemu_set_irq(s->irq, level);
+}
+
+static void periph_raise_irq(QcomSpmiPmicArbState *s, uint16_t ppid,
+                             uint8_t mask)
+{
+    uint8_t *periph = &s->pmic[ppid << 8];
+
+    mask &= periph[PERIPH_INT_EN_SET];
+    periph[PERIPH_INT_LATCHED] |= mask;
+    s->intr_status[ppid_channel(ppid)] |= mask;
+    update_irq(s);
+}
+
+/*
+ * The voltage at an input.  The references are those of the PMIC.  The others
+ * are assumptions: a battery of 3.7 V, 25 degrees Celsius in the PMIC, and the
+ * same for thermistors, which then halve the supply.
+ */
+static unsigned vadc_input_mv(uint8_t chan)
+{
+    switch (chan) {
+    case 0x06:              /* battery, divided by 3 */
+    case 0x07:              /* main supply, divided by 3 */
+        return 3700 / 3;
+    case 0x08:              /* PMIC temperature, 2 mV per kelvin */
+        return 298 * 2;
+    case 0x09:
+        return 625;
+    case 0x0a:
+        return 1250;
+    case 0x0e:              /* ground */
+        return 0;
+    case 0x0f:
+        return VADC_SUPPLY_MV;
+    default:
+        return VADC_SUPPLY_MV / 2;
+    }
+}
+
+static void vadc_convert(QcomSpmiPmicArbState *s, uint16_t ppid)
+{
+    uint8_t *periph = &s->pmic[ppid << 8];
+    uint16_t code;
+
+    if (!(periph[VADC_EN_CTL1] & VADC_EN)) {
+        return;
+    }
+    code = VADC_CODE_MIN + vadc_input_mv(periph[VADC_CH_SEL]) *
+           (VADC_CODE_MAX - VADC_CODE_MIN) / VADC_SUPPLY_MV;
+    periph[VADC_DATA0] = code;
+    periph[VADC_DATA1] = code >> 8;
+    periph[VADC_STATUS1] = (periph[VADC_MODE_CTL] & VADC_MODE_MASK) |
+                           VADC_STATUS1_EOC;
+    periph[PERIPH_INT_RT_STS] |= VADC_INT_EOC;
+    periph_raise_irq(s, ppid, VADC_INT_EOC);
+}
+
+static void periph_write(QcomSpmiPmicArbState *s, uint16_t ppid, uint8_t addr,
+                         uint8_t val)
+{
+    uint8_t *periph = &s->pmic[ppid << 8];
+    bool is_vadc = ppid >= PPID_VADC_FIRST && ppid <= PPID_VADC_LAST;
+
+    if (addr < PERIPH_RO_REGS) {
+        return;
+    }
+    switch (addr) {
+    case PERIPH_INT_RT_STS:
+    case PERIPH_INT_LATCHED:
+    case PERIPH_INT_PENDING:
+        return;
+    case PERIPH_INT_CLR:
+        periph[PERIPH_INT_LATCHED] &= ~val;
+        return;
+    case PERIPH_INT_EN_SET:
+    case PERIPH_INT_EN_CLR:
+        if (addr == PERIPH_INT_EN_SET) {
+            val |= periph[PERIPH_INT_EN_SET];
+        } else {
+            val = periph[PERIPH_INT_EN_SET] & ~val;
+        }
+        /* Both read as the enabled interrupts. */
+        periph[PERIPH_INT_EN_SET] = val;
+        periph[PERIPH_INT_EN_CLR] = val;
+        return;
+    }
+    if (is_vadc) {
+        switch (addr) {
+        case VADC_STATUS1:
+        case VADC_STATUS2:
+        case VADC_DATA0:
+        case VADC_DATA1:
+            return;
+        case VADC_CONV_REQ:
+            if (val & VADC_CONV_REQ_SET) {
+                vadc_convert(s, ppid);
+            }
+            return;
+        }
+    }
+    periph[addr] = val;
 }
 
 static uint32_t spmi_transaction(QcomSpmiPmicArbState *s, QcomSpmiChannel *c,
@@ -139,8 +318,9 @@ static uint32_t spmi_transaction(QcomSpmiPmicArbState *s, QcomSpmiChannel *c,
 
         if (!write) {
             c->rdata[i / 4] |= (uint32_t)periph[addr] << shift;
-        } else if (addr >= PERIPH_RO_REGS) {
-            periph[addr] = op == OP_ZERO_WRITE ? 0 : c->wdata[i / 4] >> shift;
+        } else {
+            periph_write(s, ppid, addr,
+                         op == OP_ZERO_WRITE ? 0 : c->wdata[i / 4] >> shift);
         }
     }
     trace_qcom_spmi_transaction(write ? "write" : "read", ppid >> 8,
@@ -255,6 +435,71 @@ static void core_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
                   "\n", __func__, addr, val);
 }
 
+static uint64_t intr_read(void *opaque, hwaddr addr, unsigned size)
+{
+    QcomSpmiPmicArbState *s = opaque;
+    unsigned index = addr / 0x1000;
+    unsigned reg = addr % 0x1000;
+
+    if (addr < INTR_SUMMARY && index < QCOM_SPMI_CHANNELS) {
+        switch (reg) {
+        case INTR_ENABLE:
+            return s->intr_enable[index];
+        case INTR_STATUS:
+            return s->intr_status[index];
+        case INTR_CLEAR:
+            return 0;
+        }
+    } else if (addr >= INTR_SUMMARY && reg < QCOM_SPMI_CHANNELS / 8) {
+        uint32_t val = 0;
+
+        if ((addr - INTR_SUMMARY) / 0x1000 == s->owner) {
+            for (unsigned i = 0; i < 32; i++) {
+                val |= (uint32_t)channel_irq(s, reg * 8 + i) << i;
+            }
+        }
+        return val;
+    }
+    qemu_log_mask(LOG_UNIMP, "%s: offset 0x%" HWADDR_PRIx "\n", __func__, addr);
+    return 0;
+}
+
+static void intr_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    QcomSpmiPmicArbState *s = opaque;
+    unsigned index = addr / 0x1000;
+
+    if (index < QCOM_SPMI_CHANNELS) {
+        switch (addr % 0x1000) {
+        case INTR_ENABLE:
+            s->intr_enable[index] = val;
+            update_irq(s);
+            return;
+        case INTR_CLEAR:
+            s->intr_status[index] &= ~val;
+            update_irq(s);
+            return;
+        }
+    }
+    qemu_log_mask(LOG_UNIMP, "%s: offset 0x%" HWADDR_PRIx " value 0x%" PRIx64
+                  "\n", __func__, addr, val);
+}
+
+static uint64_t cnfg_read(void *opaque, hwaddr addr, unsigned size)
+{
+    if (addr >= CNFG_OWNER && addr < CNFG_OWNER + QCOM_SPMI_CHANNELS * 4) {
+        return QCOM_SPMI_PMIC_ARB(opaque)->owner;
+    }
+    qemu_log_mask(LOG_UNIMP, "%s: offset 0x%" HWADDR_PRIx "\n", __func__, addr);
+    return 0;
+}
+
+static void cnfg_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    qemu_log_mask(LOG_UNIMP, "%s: offset 0x%" HWADDR_PRIx " value 0x%" PRIx64
+                  "\n", __func__, addr, val);
+}
+
 #define QCOM_SPMI_OPS(name)                     \
     static const MemoryRegionOps name##_ops = { \
         .read = name##_read,                    \
@@ -267,6 +512,8 @@ static void core_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 QCOM_SPMI_OPS(core);
 QCOM_SPMI_OPS(chnls);
 QCOM_SPMI_OPS(obsrvr);
+QCOM_SPMI_OPS(intr);
+QCOM_SPMI_OPS(cnfg);
 
 static void qcom_spmi_reset_hold(Object *obj, ResetType type)
 {
@@ -283,6 +530,17 @@ static void qcom_spmi_reset_hold(Object *obj, ResetType type)
     s->pmic[PMIC_REV4] = 1;
     s->pmic[PMIC_TYPE] = PMIC_TYPE_QCOM;
     s->pmic[PMIC_SUBTYPE] = PMIC_SUBTYPE_PM8019;
+    for (unsigned i = PPID_VADC_FIRST; i <= PPID_VADC_LAST; i++) {
+        s->pmic[i << 8 | PERIPH_TYPE] = VADC_TYPE;
+        s->pmic[i << 8 | PERIPH_SUBTYPE] = VADC_SUBTYPE;
+    }
+    memset(s->intr_enable, 0, sizeof(s->intr_enable));
+    memset(s->intr_status, 0, sizeof(s->intr_status));
+}
+
+static void qcom_spmi_reset_exit(Object *obj, ResetType type)
+{
+    update_irq(QCOM_SPMI_PMIC_ARB(obj));
 }
 
 static void qcom_spmi_init(Object *obj)
@@ -296,10 +554,22 @@ static void qcom_spmi_init(Object *obj)
                           "qcom-spmi.chnls", CHNLS_SIZE);
     memory_region_init_io(&s->obsrvr, obj, &obsrvr_ops, s,
                           "qcom-spmi.obsrvr", CHNLS_SIZE);
+    memory_region_init_io(&s->intr, obj, &intr_ops, s,
+                          "qcom-spmi.intr", INTR_SIZE);
+    memory_region_init_io(&s->cnfg, obj, &cnfg_ops, s,
+                          "qcom-spmi.cnfg", CNFG_SIZE);
     sysbus_init_mmio(sbd, &s->core);
     sysbus_init_mmio(sbd, &s->chnls);
     sysbus_init_mmio(sbd, &s->obsrvr);
+    sysbus_init_mmio(sbd, &s->intr);
+    sysbus_init_mmio(sbd, &s->cnfg);
+    sysbus_init_irq(sbd, &s->irq);
 }
+
+static const Property qcom_spmi_properties[] = {
+    /* The execution environment that gets the interrupts */
+    DEFINE_PROP_UINT8("owner", QcomSpmiPmicArbState, owner, 0),
+};
 
 static const VMStateDescription vmstate_qcom_spmi_channel = {
     .name = "qcom-spmi-pmic-arb/channel",
@@ -324,6 +594,10 @@ static const VMStateDescription vmstate_qcom_spmi = {
         VMSTATE_STRUCT_ARRAY(obs, QcomSpmiPmicArbState, QCOM_SPMI_BANK_SIZE, 1,
                              vmstate_qcom_spmi_channel, QcomSpmiChannel),
         VMSTATE_BUFFER(pmic, QcomSpmiPmicArbState),
+        VMSTATE_UINT32_ARRAY(intr_enable, QcomSpmiPmicArbState,
+                             QCOM_SPMI_CHANNELS),
+        VMSTATE_UINT8_ARRAY(intr_status, QcomSpmiPmicArbState,
+                            QCOM_SPMI_CHANNELS),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -334,7 +608,9 @@ static void qcom_spmi_class_init(ObjectClass *oc, const void *data)
 
     dc->desc = "Qualcomm SPMI PMIC arbiter with a PM8019";
     dc->vmsd = &vmstate_qcom_spmi;
+    device_class_set_props(dc, qcom_spmi_properties);
     RESETTABLE_CLASS(oc)->phases.hold = qcom_spmi_reset_hold;
+    RESETTABLE_CLASS(oc)->phases.exit = qcom_spmi_reset_exit;
 }
 
 static const TypeInfo qcom_spmi_types[] = {

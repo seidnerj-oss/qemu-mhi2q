@@ -12,6 +12,11 @@
 #define TABLE           (CORE + 0x800)
 #define CHNLS           0x02400000
 #define OBSRVR          0x02c00000
+#define INTR            0x03800000
+#define INTR_SUMMARY    0x03900000
+#define OWNER           0x0200a700
+#define L2VIC_PENDING2  0x04110508
+#define PMIC_LINE       (1u << (75 - 64))
 #define CHANNELS        128
 #define NO_CHANNEL      CHANNELS
 
@@ -33,6 +38,7 @@
 
 #define MODEM_EE        2
 #define GPIO            0xc0
+#define VADC_MODEM      0x32
 
 static unsigned find_channel(unsigned slave, unsigned periph)
 {
@@ -136,6 +142,106 @@ static void test_errors(void)
     g_assert_cmphex(command(r, OP_EXT_READL, 4, 2), ==, 0);
 }
 
+static void reg_write(unsigned chan, uint8_t reg, uint8_t val)
+{
+    uint32_t c = channel_reg(CHNLS, chan, MODEM_EE);
+
+    writel(c + WDATA0, val);
+    g_assert_cmphex(command(c, OP_EXT_WRITEL, reg, 1), ==, DONE);
+}
+
+static uint32_t reg_read(unsigned chan, uint8_t reg, unsigned len)
+{
+    uint32_t c = channel_reg(OBSRVR, chan, MODEM_EE);
+
+    g_assert_cmphex(command(c, OP_EXT_READL, reg, len), ==, DONE);
+    return readl(c + RDATA0);
+}
+
+static uint32_t vadc_measure(unsigned chan, uint8_t input)
+{
+    reg_write(chan, 0x48, input);
+    reg_write(chan, 0x52, 0x80);
+    return reg_read(chan, 0x60, 2);
+}
+
+static void test_vadc(void)
+{
+    unsigned chan = find_channel(0, VADC_MODEM);
+
+    qtest_system_reset(global_qtest);
+    g_assert_cmphex(reg_read(chan, 4, 1), ==, 8);
+
+    /* Nothing happens while it is off. */
+    g_assert_cmphex(vadc_measure(chan, 0x0f), ==, 0);
+    g_assert_cmphex(reg_read(chan, 0x08, 1), ==, 0);
+
+    /* The references are what guests calibrate with. */
+    reg_write(chan, 0x46, 0x80);
+    g_assert_cmphex(vadc_measure(chan, 0x0f), ==, 0xa800);
+    g_assert_cmphex(vadc_measure(chan, 0x0e), ==, 0x6000);
+    g_assert_cmphex(vadc_measure(chan, 0x09), ==, 0x6000 + 6400);
+    g_assert_cmphex(vadc_measure(chan, 0x0a), ==, 0x6000 + 12800);
+    g_assert_cmphex(vadc_measure(chan, 0x30), ==, 0x6000 + 9216);
+    g_assert_cmphex(reg_read(chan, 0x08, 1), ==, 1);
+
+    /* The result is read-only. */
+    reg_write(chan, 0x60, 0x55);
+    reg_write(chan, 0x61, 0x55);
+    g_assert_cmphex(reg_read(chan, 0x60, 2), ==, 0x6000 + 9216);
+}
+
+static bool pmic_line(void)
+{
+    return readl(L2VIC_PENDING2) & PMIC_LINE;
+}
+
+static void test_interrupts(void)
+{
+    unsigned chan = find_channel(0, VADC_MODEM);
+    uint32_t intr = INTR + chan * 0x1000;
+    uint32_t summary = INTR_SUMMARY + chan / 32 * 4;
+
+    qtest_system_reset(global_qtest);
+    g_assert_cmpuint(readl(OWNER + chan * 4), ==, MODEM_EE);
+    reg_write(chan, 0x46, 0x80);
+
+    /* A disabled interrupt is not latched. */
+    vadc_measure(chan, 0x0f);
+    g_assert_cmphex(reg_read(chan, 0x18, 1), ==, 0);
+    g_assert_cmphex(readl(intr + 4), ==, 0);
+
+    /* The enable bits are set and cleared one by one. */
+    reg_write(chan, 0x15, 0x03);
+    reg_write(chan, 0x15, 0x04);
+    reg_write(chan, 0x16, 0x02);
+    g_assert_cmphex(reg_read(chan, 0x15, 2), ==, 0x0505);
+
+    /* The arbiter shows it, but passes it on only if its own bit allows. */
+    vadc_measure(chan, 0x0f);
+    g_assert_cmphex(reg_read(chan, 0x18, 1), ==, 1);
+    g_assert_cmphex(readl(intr + 4), ==, 1);
+    g_assert_cmphex(readl(summary + MODEM_EE * 0x1000), ==, 0);
+    writel(intr, 1);
+    g_assert_cmphex(readl(summary + MODEM_EE * 0x1000), ==, 1u << chan % 32);
+    g_assert_cmphex(readl(summary), ==, 0);
+    g_assert_true(pmic_line());
+
+    writel(intr + 8, 1);
+    g_assert_cmphex(readl(intr + 4), ==, 0);
+    g_assert_cmphex(readl(summary + MODEM_EE * 0x1000), ==, 0);
+    g_assert_false(pmic_line());
+    g_assert_cmphex(reg_read(chan, 0x18, 1), ==, 1);
+    reg_write(chan, 0x14, 1);
+    g_assert_cmphex(reg_read(chan, 0x18, 1), ==, 0);
+
+    vadc_measure(chan, 0x0f);
+    g_assert_cmphex(readl(intr + 4), ==, 1);
+    qtest_system_reset(global_qtest);
+    g_assert_cmphex(readl(intr + 4), ==, 0);
+    g_assert_false(pmic_line());
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -144,6 +250,8 @@ int main(int argc, char **argv)
     qtest_add_func("/qcom-spmi-pmic-arb/identity", test_identity);
     qtest_add_func("/qcom-spmi-pmic-arb/registers", test_registers);
     qtest_add_func("/qcom-spmi-pmic-arb/errors", test_errors);
+    qtest_add_func("/qcom-spmi-pmic-arb/vadc", test_vadc);
+    qtest_add_func("/qcom-spmi-pmic-arb/interrupts", test_interrupts);
     qtest_start("-machine mdm9607-modem");
     ret = g_test_run();
     qtest_end();

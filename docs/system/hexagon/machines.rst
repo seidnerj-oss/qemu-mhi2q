@@ -43,8 +43,8 @@ The modem DSP machine (``mdm9607-modem``)
 ``mdm9607-modem`` models the Hexagon v55 modem DSP of the MDM9x07 family, with
 three hardware threads. Only the interrupt controller, the timer, the tightly
 coupled memory, the random number generator and the bus to the power management
-chip are modeled. That chip is a PM8019 that stores what is written to its
-registers but does nothing else. Every other device address returns the last
+chip are modeled. That chip is a PM8019 whose voltage converters measure fixed
+voltages; its other parts only store what is written to them. Every other device address returns the last
 value written to it, except that PLLs report that they have locked and clock
 generators finish their updates, and ``-d unimp`` lists the accesses. Pass the
 guest as an ELF image with ``-kernel``. With ``-kernel``, the machine also
@@ -63,3 +63,10 @@ only check them against a limit or a list of values that they know:
   (``machine_cfg_v55_mdm9607.h.inc``)
 - the setting of the modem's bus clock at start: the undivided 19.2 MHz crystal
 - the size of the sequence memory of the DSP's power sequencer: 32 words
+
+Two more are ordinary values that guests can see:
+
+- the inputs of the voltage converters: a battery of 3.7 V, and 25 degrees
+  Celsius for the chip and all thermistors
+- the modem owns all channels of the PMIC arbiter, because no other processor
+  is modeled

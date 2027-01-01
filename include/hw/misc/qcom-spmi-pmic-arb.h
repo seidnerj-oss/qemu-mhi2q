@@ -15,6 +15,10 @@
  *  0: core registers with the channel table
  *  1: channels, for reads and writes
  *  2: observer channels, for reads only
+ *  3: interrupts
+ *  4: configuration, with the owners of the channels
+ *
+ * sysbus IRQ 0: interrupts for the environment in the property "owner"
  */
 #define TYPE_QCOM_SPMI_PMIC_ARB "qcom-spmi-pmic-arb"
 OBJECT_DECLARE_SIMPLE_TYPE(QcomSpmiPmicArbState, QCOM_SPMI_PMIC_ARB)
@@ -40,10 +44,16 @@ struct QcomSpmiPmicArbState {
     MemoryRegion core;
     MemoryRegion chnls;
     MemoryRegion obsrvr;
+    MemoryRegion intr;
+    MemoryRegion cnfg;
+    qemu_irq irq;
+    uint8_t owner;
 
     QcomSpmiChannel rw[QCOM_SPMI_BANK_SIZE];
     QcomSpmiChannel obs[QCOM_SPMI_BANK_SIZE];
     uint8_t pmic[QCOM_SPMI_SLAVES * QCOM_SPMI_SLAVE_SIZE];
+    uint32_t intr_enable[QCOM_SPMI_CHANNELS];
+    uint8_t intr_status[QCOM_SPMI_CHANNELS];
 };
 
 #endif /* HW_MISC_QCOM_SPMI_PMIC_ARB_H */
