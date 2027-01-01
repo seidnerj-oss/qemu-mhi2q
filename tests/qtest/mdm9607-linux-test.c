@@ -106,12 +106,15 @@ static void test_uart(void)
     g_assert_cmpstr(out, ==, "ABC");
 }
 
-/* The second shared region gives both serial ports to the console. */
+/*
+ * The second shared region gives both serial ports to the console, and has the
+ * region that the modem needs.
+ */
 static void test_board_shared(void)
 {
     QTestState *qts = qtest_init(MACHINE);
     uint32_t versions = BOARD_SHARED + 16;
-    uint32_t table, entry, board;
+    uint32_t table, entry, board, modem;
 
     g_assert_cmphex(qtest_readl(qts, BOARD_SHARED), ==, 0x5345524d);
     g_assert_cmphex(qtest_readl(qts, versions), ==, 0x01000001);
@@ -122,6 +125,14 @@ static void test_board_shared(void)
     board = BOARD_SHARED + qtest_readl(qts, entry + 4);
     g_assert_cmphex(qtest_readl(qts, board), ==, 0x01000015);
     g_assert_cmphex(qtest_readw(qts, board + 16 + 8), ==, 0x1010);
+    /* The region of the modem: its length is not a multiple of 4. */
+    entry = table + 16 + 15 * 16;
+    g_assert_cmpuint(qtest_readl(qts, entry), ==, 1);
+    modem = BOARD_SHARED + qtest_readl(qts, entry + 4);
+    g_assert_cmphex(qtest_readl(qts, modem), ==, 0x0100000f);
+    g_assert_cmphex(qtest_readl(qts, modem + 12), ==, 0x159);
+    g_assert_cmphex(qtest_readl(qts, modem + 4), ==, 0x15c + 12);
+    g_assert_cmphex(qtest_readl(qts, entry + 8), ==, 0x15c + 20);
     qtest_quit(qts);
 }
 

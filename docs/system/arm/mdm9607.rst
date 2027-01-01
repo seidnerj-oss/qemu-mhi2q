@@ -45,7 +45,9 @@ flash.
 
 Some modules have a second shared region in the last megabyte of RAM, which
 their boot loaders fill. Linux on them reads there what each serial port is for.
-The machine prepares this region and gives both ports to the console.
+The machine prepares this region and gives both ports to the console. The modem
+looks there for a region of its own, which the machine fills with zeros; without
+it the modem does not offer all its channels.
 
 Linking the two processors
 --------------------------

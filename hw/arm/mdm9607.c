@@ -199,6 +199,7 @@ enum {
     REGION_TABLE = 2,
     REGION_HEAP = 3,
     REGION_LOCK = 4,
+    REGION_MODEM = 15,
     REGION_BOARD = 21,
     REGION_COUNT = 64,
 };
@@ -235,6 +236,9 @@ typedef struct QEMU_PACKED RegionBoard {
 } RegionBoard;
 
 #define UART_USE_CONSOLE        16
+
+/* The modem does not start all its services without its region. */
+#define REGION_MODEM_SIZE       0x159
 
 /* Everything that is not modeled: registers that keep what is written */
 typedef struct StubWord {
@@ -384,11 +388,14 @@ static void mdm9607_write_board_setup(ARMCPU *cpu,
                        info->board_setup_addr);
 }
 
-/* Returns the offset of the next region. */
+/*
+ * Returns the offset of the next region.  The checksum is an aligned word, and
+ * the header has the length without the padding.
+ */
 static uint32_t add_region(uint8_t *mem, uint32_t offset, int id,
                            const void *data, uint32_t length)
 {
-    uint32_t end = offset + sizeof(RegionHeader) + length;
+    uint32_t end = offset + sizeof(RegionHeader) + ROUND_UP(length, 4);
     RegionHeader h = {
         .id = cpu_to_le16(id),
         .format = cpu_to_le16(BOARD_SHARED_FORMAT),
@@ -405,7 +412,7 @@ static uint32_t add_region(uint8_t *mem, uint32_t offset, int id,
 
 static void mdm9607_init_board_shared(void)
 {
-    static const uint8_t versions[32], lock[64];
+    static const uint8_t versions[32], lock[64], modem[REGION_MODEM_SIZE];
     const RegionBoard board = {
         .uart_use = { UART_USE_CONSOLE, UART_USE_CONSOLE },
     };
@@ -416,6 +423,7 @@ static void mdm9607_init_board_shared(void)
         uint32_t length;
     } regions[] = {
         { REGION_LOCK, lock, sizeof(lock) },
+        { REGION_MODEM, modem, sizeof(modem) },
         { REGION_BOARD, &board, sizeof(board) },
         { REGION_HEAP, &heap, sizeof(heap) },
     };
@@ -432,7 +440,7 @@ static void mdm9607_init_board_shared(void)
         table[regions[i].id] = (RegionEntry) {
             .used = cpu_to_le32(1),
             .offset = cpu_to_le32(offset),
-            .size = cpu_to_le32(regions[i].length + overhead),
+            .size = cpu_to_le32(ROUND_UP(regions[i].length, 4) + overhead),
         };
         if (regions[i].id == REGION_HEAP) {
             uint32_t next = offset + regions[i].length + overhead;
