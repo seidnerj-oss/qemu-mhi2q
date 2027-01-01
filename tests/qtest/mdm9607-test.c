@@ -96,6 +96,19 @@ static void test_pll(void)
     g_assert_cmphex(readl(PLL_MODE), ==, 0);
 }
 
+/* Clock generators take a new configuration at once. */
+static void test_rcg(void)
+{
+    static const uint32_t cmd[] = { 0x0180100c, 0x0180200c, 0x04080028, 0x04181214 };
+
+    for (int i = 0; i < ARRAY_SIZE(cmd); i++) {
+        writel(cmd[i] + 4, 0x101);
+        writel(cmd[i], 3);
+        g_assert_cmphex(readl(cmd[i]), ==, 2);
+        g_assert_cmphex(readl(cmd[i] + 4), ==, 0x101);
+    }
+}
+
 /* This core has no vector registers to print. */
 static void test_info_registers(void)
 {
@@ -493,6 +506,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/unmodeled", test_unmodeled);
     qtest_add_func("/mdm9607/unmodeled-narrow", test_unmodeled_narrow);
     qtest_add_func("/mdm9607/pll", test_pll);
+    qtest_add_func("/mdm9607/rcg", test_rcg);
     qtest_add_func("/mdm9607/info-registers", test_info_registers);
     qtest_add_func("/mdm9607/shared-memory", test_shared_memory);
     qtest_add_func("/mdm9607/rpm-channel", test_rpm_channel);

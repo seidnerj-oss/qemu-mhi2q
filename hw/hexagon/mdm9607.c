@@ -131,6 +131,30 @@ static uint32_t pll_mode(uint32_t val)
     return (val & on) == on ? val | PLL_LOCK_DET : val;
 }
 
+/*
+ * Command registers of root clock generators, in ascending order.  They take a
+ * new configuration at once.  See the "rcg2" clocks of Linux.
+ */
+static const uint32_t stub_rcgs[] = {
+    0x0180100c, 0x0180200c, 0x01802024, 0x01802044, 0x01803000, 0x01803014,
+    0x01803034, 0x01804000, 0x01804024, 0x01804044, 0x01805000, 0x01805024,
+    0x01805044, 0x01806000, 0x01806024, 0x01806044, 0x01807000, 0x01807024,
+    0x01807044, 0x01808004, 0x01809004, 0x0180a004, 0x01816004, 0x0181a034,
+    0x0181c010, 0x0181c034, 0x0181c054, 0x0181c06c, 0x0181c084, 0x0181c0d8,
+    0x0181c0f0, 0x0181c108, 0x0181c120, 0x0182e004, 0x0182e024, 0x0183d000,
+    0x0183d018, 0x0183d030, 0x01841010, 0x01842004, 0x01843004, 0x01844010,
+    0x01846000, 0x04080028, 0x04181108, 0x04181118, 0x04181150, 0x04181164,
+    0x04181214,
+};
+#define RCG_UPDATE              BIT(0)
+
+static int compare_addr(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+
+    return x < y ? -1 : x > y;
+}
+
 /* @addr is word aligned: accesses of every size share one register */
 static StubWord *stub_word(Mdm9607MachineState *mms, hwaddr addr)
 {
@@ -172,13 +196,18 @@ static uint64_t stub_read(void *opaque, hwaddr addr, unsigned size)
 
 static void stub_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
-    StubWord *w = stub_word(opaque, QEMU_ALIGN_DOWN(addr, 4));
+    uint32_t reg = QEMU_ALIGN_DOWN(addr, 4);
+    StubWord *w = stub_word(opaque, reg);
 
     w->val = deposit32(w->val, (addr & 3) * 8, size * 8, val);
     for (int i = 0; i < ARRAY_SIZE(stub_plls); i++) {
-        if (stub_plls[i] == QEMU_ALIGN_DOWN(addr, 4)) {
+        if (stub_plls[i] == reg) {
             w->val = pll_mode(w->val);
         }
+    }
+    if (bsearch(&reg, stub_rcgs, ARRAY_SIZE(stub_rcgs), sizeof(reg),
+                compare_addr)) {
+        w->val &= ~RCG_UPDATE;
     }
     stub_log("write", addr, val, ++w->writes);
 }
