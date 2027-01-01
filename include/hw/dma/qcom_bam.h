@@ -1,5 +1,5 @@
 /*
- * Qualcomm BAM (Bus Access Manager) DMA engine, v1.3 register layout
+ * Qualcomm BAM (Bus Access Manager) DMA engine
  *
  * Copyright (c) 2026 seidnerj
  *
@@ -43,6 +43,10 @@ struct QcomBamState {
     AddressSpace dma_as;
     qemu_irq irq;
     uint32_t num_pipes;
+    uint32_t revision;      /* value of the register */
+    bool layout_v1_7;
+    bool enabled;           /* from reset */
+    uint8_t ee;
 
     uint32_t ctrl;
     uint32_t desc_cnt_trshld;
@@ -54,6 +58,14 @@ struct QcomBamState {
     QcomBamNotify *notify;
     void *notify_opaque;
 };
+
+/* An access to a register of the peripheral */
+typedef struct QcomBamCommand {
+    uint32_t addr;          /* the low 24 bits */
+    uint32_t data;          /* to write, or the address to store the result */
+    uint32_t mask;
+    bool is_read;
+} QcomBamCommand;
 
 void qcom_bam_set_notify(QcomBamState *s, QcomBamNotify *notify, void *opaque);
 
@@ -73,5 +85,14 @@ size_t qcom_bam_produce(QcomBamState *s, unsigned pipe, const void *buf,
  */
 size_t qcom_bam_consume(QcomBamState *s, unsigned pipe, void *buf,
                         size_t len, bool *eot);
+
+/*
+ * Get the next command of the pipe without ending it. Returns false if there
+ * is none.
+ */
+bool qcom_bam_peek_command(QcomBamState *s, unsigned pipe, QcomBamCommand *c);
+
+/* End that command; a read stores @value in memory. */
+void qcom_bam_complete_command(QcomBamState *s, unsigned pipe, uint32_t value);
 
 #endif

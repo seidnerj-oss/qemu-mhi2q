@@ -1,5 +1,5 @@
 /*
- * Qualcomm BAM (Bus Access Manager) DMA engine, v1.3 register layout
+ * Qualcomm BAM (Bus Access Manager) DMA engine
  *
  * Each pipe moves data between a peripheral and system memory through a
  * ring of 8-byte descriptors (32-bit address, 16-bit size, 16-bit flags)
@@ -8,8 +8,16 @@
  * P_SW_OFSTS. Peripherals attached to the BAM (such as the SDCC data mover)
  * push and pull data with qcom_bam_produce() and qcom_bam_consume().
  *
+ * A descriptor can also hold commands: register accesses that the BAM makes
+ * in its peripheral. The peripheral takes them with qcom_bam_peek_command()
+ * and ends each with qcom_bam_complete_command().
+ *
+ * The registers have the v1.3 layout, or with the property "layout-v1-7" the
+ * v1.7 one, which has the same registers at other offsets.
+ *
  * Not modeled: BAM-to-BAM mode, data FIFOs, event generation thresholds,
- * the inactivity timer and execution environments other than EE 0.
+ * the inactivity timer and execution environments other than the one in the
+ * property "ee".
  *
  * Copyright (c) 2026 seidnerj
  *
@@ -37,9 +45,10 @@
 #define R_BAM_IRQ_SRCS_UNMASKED 0xfb0
 #define R_BAM_NUM_PIPES         0xfbc
 #define R_BAM_CNFG_BITS         0xffc
-#define R_BAM_IRQ_SRCS_EE0      0x1800
-#define R_BAM_IRQ_SRCS_MSK_EE0  0x1804
-#define R_BAM_IRQ_SRCS_UNMSK_EE0 0x1808
+#define R_BAM_IRQ_SRCS_EE       0x1800
+#define R_BAM_IRQ_SRCS_MSK_EE   0x1804
+#define R_BAM_IRQ_SRCS_UNMSK_EE 0x1808
+#define EE_STRIDE               0x80
 
 /* Per pipe, at n * 0x80 */
 #define PIPE_STRIDE             0x80
@@ -61,6 +70,29 @@
 #define R_P_EVNT_GEN_TRSHLD     0x28
 #define R_P_EVNT_DEST_ADDR      0x2c
 
+/* The v1.7 layout: the same registers, spread over more pages */
+#define V1_7_EE_BASE            0x3000
+#define V1_7_PIPE_BASE          0x13000
+#define V1_7_PAGE               0x1000
+#define V1_7_EVNT               0x800
+
+static const struct {
+    uint16_t v1_7;
+    uint16_t v1_3;
+} v1_7_regs[] = {
+    { 0x0000, R_BAM_CTRL },
+    { 0x0008, R_BAM_DESC_CNT_TRSHLD },
+    { 0x0014, R_BAM_IRQ_STTS },
+    { 0x0018, R_BAM_IRQ_CLR },
+    { 0x001c, R_BAM_IRQ_EN },
+    { 0x007c, R_BAM_CNFG_BITS },
+    { 0x1000, R_BAM_REVISION },
+    { 0x1008, R_BAM_NUM_PIPES },
+    { 0x3010, R_BAM_IRQ_SRCS },
+    { 0x3014, R_BAM_IRQ_SRCS_MSK },
+    { 0x3018, R_BAM_IRQ_SRCS_UNMASKED },
+};
+
 #define BAM_CTRL_SW_RST         BIT(0)
 #define BAM_CTRL_EN             BIT(1)
 #define BAM_IRQ_SRCS_BAM        BIT(31)
@@ -72,14 +104,27 @@
 #define P_IRQ_TRNSFR_END        BIT(5)
 
 #define DESC_SIZE               8
+#define DESC_FLAG_CMD           BIT(11)
 #define DESC_FLAG_EOT           BIT(14)
 #define DESC_FLAG_INT           BIT(15)
+
+/* One command: address and opcode, data, mask, and a reserved word */
+#define COMMAND_SIZE            16
+#define COMMAND_ADDR_MASK       0xffffff
+#define COMMAND_READ            BIT(24)
 
 typedef struct QcomBamDesc {
     uint32_t addr;
     uint16_t size;
     uint16_t flags;
 } QcomBamDesc;
+
+/*
+ * Descriptors only lead to memory.  Without this, one that names a register
+ * of the BAM or its peripheral would change their state during a transfer.
+ * Only address_space_read() and address_space_write() check this.
+ */
+static const MemTxAttrs bam_attrs = { .memory = true };
 
 static uint32_t qcom_bam_pipe_srcs(QcomBamState *s)
 {
@@ -110,7 +155,7 @@ static void qcom_bam_reset(DeviceState *dev)
 {
     QcomBamState *s = QCOM_BAM(dev);
 
-    s->ctrl = 0;
+    s->ctrl = s->enabled ? BAM_CTRL_EN : 0;
     s->desc_cnt_trshld = 0;
     s->irq_en = 0;
     s->irq_srcs_msk = 0;
@@ -155,7 +200,7 @@ static void qcom_bam_read_desc(QcomBamState *s, QcomBamPipe *p,
     uint8_t raw[DESC_SIZE];
 
     address_space_read(&s->dma_as, p->desc_fifo_addr + p->sw_ofsts,
-                       MEMTXATTRS_UNSPECIFIED, raw, sizeof(raw));
+                       bam_attrs, raw, sizeof(raw));
     d->addr = ldl_le_p(raw);
     d->size = lduw_le_p(raw + 4);
     d->flags = lduw_le_p(raw + 6);
@@ -199,15 +244,18 @@ size_t qcom_bam_produce(QcomBamState *s, unsigned pipe, const void *buf,
         qcom_bam_read_desc(s, p, &d);
         n = MIN(len - done, d.size - p->desc_done);
         address_space_write(&s->dma_as, d.addr + p->desc_done,
-                            MEMTXATTRS_UNSPECIFIED, src + done, n);
+                            bam_attrs, src + done, n);
         p->desc_done += n;
         done += n;
         if (p->desc_done == d.size) {
             qcom_bam_retire_desc(p, &d, eot && done == len);
         } else if (eot && done == len) {
             /* A short transfer closes the descriptor with its real size. */
-            stw_le_phys(&s->dma_as,
-                        p->desc_fifo_addr + p->sw_ofsts + 4, p->desc_done);
+            uint16_t size = cpu_to_le16(p->desc_done);
+
+            address_space_write(&s->dma_as,
+                                p->desc_fifo_addr + p->sw_ofsts + 4,
+                                bam_attrs, &size, sizeof(size));
             qcom_bam_retire_desc(p, &d, true);
         }
         if (done == len) {
@@ -240,7 +288,7 @@ size_t qcom_bam_consume(QcomBamState *s, unsigned pipe, void *buf,
         qcom_bam_read_desc(s, p, &d);
         n = MIN(len - done, d.size - p->desc_done);
         address_space_read(&s->dma_as, d.addr + p->desc_done,
-                           MEMTXATTRS_UNSPECIFIED, dst + done, n);
+                           bam_attrs, dst + done, n);
         p->desc_done += n;
         done += n;
         if (p->desc_done == d.size) {
@@ -253,6 +301,62 @@ size_t qcom_bam_consume(QcomBamState *s, unsigned pipe, void *buf,
     }
     qcom_bam_update_irq(s);
     return done;
+}
+
+bool qcom_bam_peek_command(QcomBamState *s, unsigned pipe, QcomBamCommand *c)
+{
+    QcomBamPipe *p = qcom_bam_active_pipe(s, pipe);
+    uint8_t raw[COMMAND_SIZE];
+    QcomBamDesc d;
+
+    if (!p) {
+        return false;
+    }
+    for (unsigned left = (p->fifo_sizes & 0xffff) / DESC_SIZE;
+         left && p->sw_ofsts != p->evnt_reg; left--) {
+        qcom_bam_read_desc(s, p, &d);
+        if ((d.flags & DESC_FLAG_CMD) &&
+            d.size - p->desc_done >= COMMAND_SIZE) {
+            address_space_read(&s->dma_as, d.addr + p->desc_done,
+                               bam_attrs, raw, sizeof(raw));
+            c->addr = ldl_le_p(raw) & COMMAND_ADDR_MASK;
+            c->is_read = ldl_le_p(raw) & COMMAND_READ;
+            c->data = ldl_le_p(raw + 4);
+            c->mask = ldl_le_p(raw + 8);
+            return true;
+        }
+        if (d.size != p->desc_done) {
+            qemu_log_mask(LOG_GUEST_ERROR, "qcom-bam: pipe %u: descriptor "
+                          "without commands: size %u flags 0x%04x\n",
+                          pipe, d.size, d.flags);
+        }
+        qcom_bam_retire_desc(p, &d, false);
+        qcom_bam_update_irq(s);
+    }
+    return false;
+}
+
+void qcom_bam_complete_command(QcomBamState *s, unsigned pipe, uint32_t value)
+{
+    QcomBamPipe *p = qcom_bam_active_pipe(s, pipe);
+    QcomBamCommand c;
+    QcomBamDesc d;
+
+    /* The guest may have reset the pipe while the command was running. */
+    if (!qcom_bam_peek_command(s, pipe, &c)) {
+        return;
+    }
+    if (c.is_read) {
+        uint32_t data = cpu_to_le32(value & c.mask);
+
+        address_space_write(&s->dma_as, c.data, bam_attrs, &data, sizeof(data));
+    }
+    qcom_bam_read_desc(s, p, &d);
+    p->desc_done += COMMAND_SIZE;
+    if (p->desc_done == d.size) {
+        qcom_bam_retire_desc(p, &d, false);
+    }
+    qcom_bam_update_irq(s);
 }
 
 static uint64_t qcom_bam_pipe_read(QcomBamState *s, unsigned n, hwaddr reg)
@@ -301,9 +405,42 @@ static uint64_t qcom_bam_evnt_read(QcomBamState *s, unsigned n, hwaddr reg)
     return 0;
 }
 
-static uint64_t qcom_bam_read(void *opaque, hwaddr addr, unsigned size)
+/* Registers of execution environment 0 stand for those of the one in use. */
+static hwaddr qcom_bam_reg(QcomBamState *s, hwaddr addr)
+{
+    hwaddr reg, ee_base = s->layout_v1_7 ? V1_7_EE_BASE : R_BAM_IRQ_SRCS_EE;
+    hwaddr ee_stride = s->layout_v1_7 ? V1_7_PAGE : EE_STRIDE;
+
+    reg = addr - ee_base - s->ee * ee_stride;
+    if (addr >= ee_base && reg <= 8) {
+        return R_BAM_IRQ_SRCS_EE + reg;
+    }
+    if (!s->layout_v1_7) {
+        return addr;
+    }
+    if (addr >= V1_7_PIPE_BASE) {
+        unsigned n = (addr - V1_7_PIPE_BASE) / V1_7_PAGE;
+
+        reg = (addr - V1_7_PIPE_BASE) % V1_7_PAGE;
+        if (reg < PIPE_STRIDE) {
+            return n * PIPE_STRIDE + reg;
+        }
+        if (reg >= V1_7_EVNT && reg < V1_7_EVNT + EVNT_STRIDE) {
+            return EVNT_BASE + n * EVNT_STRIDE + reg - V1_7_EVNT;
+        }
+    }
+    for (int i = 0; i < ARRAY_SIZE(v1_7_regs); i++) {
+        if (v1_7_regs[i].v1_7 == addr) {
+            return v1_7_regs[i].v1_3;
+        }
+    }
+    return HWADDR_MAX;
+}
+
+static uint64_t qcom_bam_read(void *opaque, hwaddr offset, unsigned size)
 {
     QcomBamState *s = opaque;
+    hwaddr addr = qcom_bam_reg(s, offset);
     uint32_t srcs = qcom_bam_pipe_srcs(s);
 
     if (addr < s->num_pipes * PIPE_STRIDE) {
@@ -317,17 +454,17 @@ static uint64_t qcom_bam_read(void *opaque, hwaddr addr, unsigned size)
     case R_BAM_CTRL:
         return s->ctrl;
     case R_BAM_REVISION:
-        return 0;
+        return s->revision;
     case R_BAM_DESC_CNT_TRSHLD:
         return s->desc_cnt_trshld;
     case R_BAM_IRQ_SRCS:
-    case R_BAM_IRQ_SRCS_EE0:
+    case R_BAM_IRQ_SRCS_EE:
         return srcs & s->irq_srcs_msk;
     case R_BAM_IRQ_SRCS_UNMASKED:
-    case R_BAM_IRQ_SRCS_UNMSK_EE0:
+    case R_BAM_IRQ_SRCS_UNMSK_EE:
         return srcs;
     case R_BAM_IRQ_SRCS_MSK:
-    case R_BAM_IRQ_SRCS_MSK_EE0:
+    case R_BAM_IRQ_SRCS_MSK_EE:
         return s->irq_srcs_msk;
     case R_BAM_IRQ_STTS:
     case R_BAM_IRQ_CLR:
@@ -339,7 +476,7 @@ static uint64_t qcom_bam_read(void *opaque, hwaddr addr, unsigned size)
     case R_BAM_CNFG_BITS:
         return s->cnfg_bits;
     }
-    qemu_log_mask(LOG_UNIMP, "qcom-bam: read 0x%04" HWADDR_PRIx "\n", addr);
+    qemu_log_mask(LOG_UNIMP, "qcom-bam: read 0x%04" HWADDR_PRIx "\n", offset);
     return 0;
 }
 
@@ -407,12 +544,13 @@ static void qcom_bam_evnt_write(QcomBamState *s, unsigned n, hwaddr reg,
                   " = 0x%08x\n", n, reg, value);
 }
 
-static void qcom_bam_write(void *opaque, hwaddr addr, uint64_t value,
+static void qcom_bam_write(void *opaque, hwaddr offset, uint64_t value,
                            unsigned size)
 {
     QcomBamState *s = opaque;
+    hwaddr addr = qcom_bam_reg(s, offset);
 
-    trace_qcom_bam_reg_write(addr, value);
+    trace_qcom_bam_reg_write(offset, value);
     if (addr < s->num_pipes * PIPE_STRIDE) {
         qcom_bam_pipe_write(s, addr / PIPE_STRIDE, addr % PIPE_STRIDE, value);
     } else if (addr >= EVNT_BASE &&
@@ -431,7 +569,7 @@ static void qcom_bam_write(void *opaque, hwaddr addr, uint64_t value,
             s->desc_cnt_trshld = value;
             break;
         case R_BAM_IRQ_SRCS_MSK:
-        case R_BAM_IRQ_SRCS_MSK_EE0:
+        case R_BAM_IRQ_SRCS_MSK_EE:
             s->irq_srcs_msk = value;
             break;
         case R_BAM_IRQ_CLR:
@@ -444,7 +582,7 @@ static void qcom_bam_write(void *opaque, hwaddr addr, uint64_t value,
             break;
         default:
             qemu_log_mask(LOG_UNIMP, "qcom-bam: write 0x%04" HWADDR_PRIx
-                          " = 0x%08" PRIx64 "\n", addr, value);
+                          " = 0x%08" PRIx64 "\n", offset, value);
             return;
         }
     }
@@ -474,7 +612,8 @@ static void qcom_bam_realize(DeviceState *dev, Error **errp)
     }
     address_space_init(&s->dma_as, s->dma_mr, "qcom-bam");
     memory_region_init_io(&s->iomem, OBJECT(s), &qcom_bam_ops, s,
-                          TYPE_QCOM_BAM, 0x8000);
+                          TYPE_QCOM_BAM, s->layout_v1_7 ?
+                          V1_7_PIPE_BASE + s->num_pipes * V1_7_PAGE : 0x8000);
     sysbus_init_mmio(SYS_BUS_DEVICE(s), &s->iomem);
     sysbus_init_irq(SYS_BUS_DEVICE(s), &s->irq);
 }
@@ -517,6 +656,11 @@ static const VMStateDescription vmstate_qcom_bam = {
 
 static const Property qcom_bam_properties[] = {
     DEFINE_PROP_UINT32("num-pipes", QcomBamState, num_pipes, 0),
+    DEFINE_PROP_BOOL("layout-v1-7", QcomBamState, layout_v1_7, false),
+    DEFINE_PROP_UINT32("revision", QcomBamState, revision, 0),
+    /* Another processor, which is not modeled, has turned the BAM on. */
+    DEFINE_PROP_BOOL("enabled", QcomBamState, enabled, false),
+    DEFINE_PROP_UINT8("ee", QcomBamState, ee, 0),
     DEFINE_PROP_LINK("memory", QcomBamState, dma_mr, TYPE_MEMORY_REGION,
                      MemoryRegion *),
 };
