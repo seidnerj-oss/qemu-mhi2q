@@ -204,6 +204,20 @@ static const uint32_t stub_rcgs[] = {
 };
 #define RCG_UPDATE              BIT(0)
 
+/*
+ * Clock branches.  Bit 0 turns one on, and bit 31 reports that it is off.  See
+ * the "branch" clocks of Linux.
+ */
+#define CLK_BRANCH_FIRST        0x0418107c
+#define CLK_BRANCH_LAST         0x04181088
+#define CLK_BRANCH_ON           BIT(0)
+#define CLK_BRANCH_IS_OFF       BIT(31)
+
+static bool is_clk_branch(uint32_t addr)
+{
+    return addr >= CLK_BRANCH_FIRST && addr <= CLK_BRANCH_LAST;
+}
+
 static int compare_addr(const void *a, const void *b)
 {
     uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
@@ -223,6 +237,9 @@ static StubWord *stub_word(Mdm9607MachineState *mms, hwaddr addr)
             if (stub_resets[i].addr == addr) {
                 w->val = stub_resets[i].val;
             }
+        }
+        if (is_clk_branch(addr)) {
+            w->val = CLK_BRANCH_IS_OFF;
         }
         g_hash_table_insert(mms->stub_words, key, w);
     }
@@ -267,6 +284,10 @@ static void stub_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
             stub_word(opaque, reg + OLD_PLL_STATUS)->val =
                 pll_is_on(w->val) ? OLD_PLL_LOCK : 0;
         }
+    }
+    if (is_clk_branch(reg)) {
+        w->val &= ~CLK_BRANCH_IS_OFF;
+        w->val |= w->val & CLK_BRANCH_ON ? 0 : CLK_BRANCH_IS_OFF;
     }
     if (reg == SWITCH_REG) {
         w->val = deposit32(w->val, SWITCH_IS_ON_SHIFT, 1,

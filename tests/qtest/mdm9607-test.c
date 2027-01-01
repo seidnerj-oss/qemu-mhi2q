@@ -20,6 +20,8 @@
 #define OLD_PLL_MODE    0x04181020
 #define BUS_CLOCK_CFG   0x0418110c
 #define SWITCH          0x0418009c
+#define CLK_BRANCH_FIRST 0x0418107c
+#define CLK_BRANCH_LAST 0x04181088
 #define SAW2_ID         0x04130004
 #define SAW2_SEQ        0x04130400
 #define SMEM_BASE       0x87d00000
@@ -137,6 +139,18 @@ static void test_switch(void)
     g_assert_cmphex(readl(SWITCH), ==, 0x10001);
     writel(SWITCH, 0);
     g_assert_cmphex(readl(SWITCH), ==, 0);
+}
+
+/* Guests wait until a clock that they turned off reports that it is off. */
+static void test_clk_branch(void)
+{
+    for (uint32_t reg = CLK_BRANCH_FIRST; reg <= CLK_BRANCH_LAST; reg += 4) {
+        g_assert_cmphex(readl(reg), ==, 0x80000000);
+        writel(reg, 1);
+        g_assert_cmphex(readl(reg), ==, 1);
+        writel(reg, 0);
+        g_assert_cmphex(readl(reg), ==, 0x80000000);
+    }
 }
 
 /* Guests check that their sequence fits before they write it. */
@@ -616,6 +630,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/pll", test_pll);
     qtest_add_func("/mdm9607/rcg", test_rcg);
     qtest_add_func("/mdm9607/switch", test_switch);
+    qtest_add_func("/mdm9607/clk-branch", test_clk_branch);
     qtest_add_func("/mdm9607/power-sequencer", test_power_sequencer);
     qtest_add_func("/mdm9607/info-registers", test_info_registers);
     qtest_add_func("/mdm9607/shared-memory", test_shared_memory);

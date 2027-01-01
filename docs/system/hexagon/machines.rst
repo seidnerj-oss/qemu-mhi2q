@@ -43,16 +43,16 @@ The modem DSP machine (``mdm9607-modem``)
 ``mdm9607-modem`` models the Hexagon v55 modem DSP of the MDM9x07 family, with
 three hardware threads. Only the interrupt controller, the timer, the tightly
 coupled memory, the random number generator, the crypto engine, the NAND flash
-and the bus to the power management chip are modeled. That chip is a PM8019 whose voltage
-converters measure fixed voltages; its other parts only store what is written to
-them. Every other device address returns the last value written to it, except
-that PLLs report that they have locked and clock generators finish their
-updates, and ``-d unimp`` lists the accesses. Pass the guest as an ELF image
-with ``-kernel``. With ``-kernel``, the machine also
-prepares the shared memory that a boot loader would leave behind: a heap with
-its header, and the register that holds its address. The heap already has the
-channel to the power management processor, because the guest waits for it.
-Requests for regulators, clocks and bus bandwidth are acknowledged there but
+and the bus to the power management chip are modeled. That chip is a PM8019
+whose voltage converters measure fixed voltages; its other parts only store what
+is written to them. Every other device address returns the last value written to
+it, except that PLLs report that they have locked, clock generators finish their
+updates and some clocks report whether they are on, and ``-d unimp`` lists the
+accesses. Pass the guest as an ELF image with ``-kernel``. With ``-kernel``, the
+machine also prepares the shared memory that a boot loader would leave behind: a
+heap with its header, and the register that holds its address. The heap already
+has the channel to the power management processor, because the guest waits for
+it. Requests for regulators, clocks and bus bandwidth are acknowledged there but
 change nothing; ``-d unimp`` lists the requests that get no answer. No other
 processor is modeled.
 
