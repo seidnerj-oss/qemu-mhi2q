@@ -60,6 +60,7 @@
 #define FLASH_CMD_OP_MASK       0xf
 #define OP_PAGE_READ            0x2
 #define OP_PAGE_READ_ECC        0x3
+#define OP_PAGE_READ_ALL        0x4 /* with the spare bytes */
 #define OP_ONFI_READ            0x5
 #define OP_PROGRAM              0x6
 #define OP_PROGRAM_ECC          0x7
@@ -151,6 +152,61 @@ bool qcom_qpic_nand_read_page(QcomQpicNandState *s, uint32_t page, void *buf,
     return true;
 }
 
+/*
+ * The flash partitions.  The boot loader keeps them in a block of the flash
+ * whose first page names it, with the newest one having the highest age, and
+ * copies the table on the second page to shared memory.  See the "qcomsmem"
+ * partition parser of Linux for the table.
+ */
+#define PARTITION_BLOCKS        64  /* to search */
+#define PARTITION_BLOCK_MAGIC1  0xfe569fac
+#define PARTITION_BLOCK_MAGIC2  0xcd7f127a
+#define PARTITION_TABLE_MAGIC1  0x55ee73aa
+#define PARTITION_TABLE_MAGIC2  0xe35ebddb
+
+typedef struct QEMU_PACKED PartitionTable {
+    uint32_t magic1;
+    uint32_t magic2;
+    uint32_t version;
+    uint32_t count;             /* in the block's first page: the age */
+    struct QEMU_PACKED {
+        char name[16];
+        uint32_t offset;        /* in blocks, like the length */
+        uint32_t length;
+        uint8_t attributes[4];
+    } entry[48];
+} PartitionTable;
+
+bool qcom_qpic_nand_find_partitions(QcomQpicNandState *s, void *buf)
+{
+    PartitionTable t;
+    uint32_t age = 0;
+    bool found = false;
+
+    QEMU_BUILD_BUG_ON(sizeof(t) != QCOM_QPIC_NAND_PARTITIONS_SIZE);
+
+    for (uint32_t i = 0; i < PARTITION_BLOCKS; i++) {
+        uint32_t page = i * s->pages_per_block, this_age;
+
+        if (!qcom_qpic_nand_read_page(s, page, &t, sizeof(t)) ||
+            le32_to_cpu(t.magic1) != PARTITION_BLOCK_MAGIC1 ||
+            le32_to_cpu(t.magic2) != PARTITION_BLOCK_MAGIC2) {
+            continue;
+        }
+        this_age = le32_to_cpu(t.count);
+        if ((found && this_age <= age) ||
+            !qcom_qpic_nand_read_page(s, page + 1, &t, sizeof(t)) ||
+            le32_to_cpu(t.magic1) != PARTITION_TABLE_MAGIC1 ||
+            le32_to_cpu(t.magic2) != PARTITION_TABLE_MAGIC2) {
+            continue;
+        }
+        memcpy(buf, &t, sizeof(t));
+        age = this_age;
+        found = true;
+    }
+    return found;
+}
+
 static uint64_t nand_page(QcomQpicNandState *s)
 {
     return extract32(s->regs[R_ADDR0 / 4], 16, 16) |
@@ -211,11 +267,16 @@ static void nand_set_status(QcomQpicNandState *s, bool ok)
     s->regs[R_BUFFER_STATUS / 4] = 0;
 }
 
+static bool nand_ecc_is_on(QcomQpicNandState *s)
+{
+    return !(s->regs[R_DEV0_ECC_CFG / 4] & ECC_CFG_DISABLE) &&
+           !(s->regs[R_DEV0_CFG1 / 4] & CFG1_ECC_DISABLE);
+}
+
 /* Reads name it in the operation, and programming follows the setup. */
 static bool nand_uses_ecc(QcomQpicNandState *s, uint32_t op)
 {
-    if ((s->regs[R_DEV0_ECC_CFG / 4] & ECC_CFG_DISABLE) ||
-        (s->regs[R_DEV0_CFG1 / 4] & CFG1_ECC_DISABLE)) {
+    if (!nand_ecc_is_on(s)) {
         return false;
     }
     return op == OP_PAGE_READ_ECC || op == OP_PROGRAM || op == OP_PROGRAM_ECC;
@@ -436,6 +497,15 @@ static void nand_exec(QcomQpicNandState *s)
         qemu_log_mask(LOG_UNIMP, "qcom-qpic-nand: 16-bit chips\n");
     }
     switch (op) {
+    case OP_PAGE_READ_ALL:
+        if (nand_ecc_is_on(s)) {
+            /* The order of the data and the spare bytes is not known. */
+            qemu_log_mask(LOG_UNIMP, "qcom-qpic-nand: read of corrected data "
+                          "with spare bytes\n");
+            nand_set_status(s, false);
+            break;
+        }
+        /* fall through */
     case OP_PAGE_READ:
     case OP_PAGE_READ_ECC:
         nand_read_codeword(s, op);
@@ -492,6 +562,15 @@ static bool nand_move_data(QcomQpicNandState *s)
         }
         s->buffer_pos += n;
         left -= n;
+        if (eot && left) {
+            /*
+             * Linux sends less than the last codeword holds.  That the other
+             * bytes stay erased is an assumption.
+             */
+            memset(s->buffer + s->buffer_pos, 0xff, left);
+            s->buffer_pos = s->buffer_len;
+            left = 0;
+        }
     }
     nand_program_codeword(s);
     return true;

@@ -6,6 +6,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bitops.h"
 #include "qemu/bswap.h"
 #include "libqtest-single.h"
 
@@ -55,6 +56,7 @@
 
 #define OP_READ         0x32
 #define OP_READ_ECC     0x33
+#define OP_READ_ALL     0x34
 #define OP_READ_ONFI    0x35
 #define OP_PROGRAM      0x36
 #define OP_ERASE        0x3a
@@ -83,6 +85,8 @@ static uint8_t data_byte(unsigned i)
 {
     return i * 7 + i / 256;
 }
+
+#define DESC_EOT        BIT(14)     /* end of transfer */
 
 static void queue(unsigned pipe, uint32_t addr, uint16_t size, uint16_t flags)
 {
@@ -443,6 +447,55 @@ static void test_wait_for_data(void)
     }
 }
 
+/* The end of the transfer ends a codeword early; the rest stays erased. */
+static void test_short_program(void)
+{
+    unsigned page = 6 * PAGES_PER_BLOCK;
+
+    setup();
+    fill_buffer();
+    set_ecc(true);
+    set_page(page);
+    set(FLASH_CMD, OP_PROGRAM);
+    set(EXEC_CMD, 1);
+    get(FLASH_STATUS, 0);
+    queue_commands();
+    queue(PIPE_WRITE, BUFFER, 100, DESC_EOT);
+    g_assert_true(idle(PIPE_COMMAND));
+    g_assert_cmphex(result(0), ==, 0x00e07020);
+
+    set_page(page);
+    set(READ_LOCATION_0, LAST_LOCATION | 8 << 16 | 96);
+    set(FLASH_CMD, OP_READ_ECC);
+    set(EXEC_CMD, 1);
+    queue_commands();
+    queue(PIPE_READ, BUFFER + 0x1000, 8, 0);
+    for (unsigned i = 0; i < 8; i++) {
+        g_assert_cmphex(readb(BUFFER + 0x1000 + i), ==,
+                        i < 4 ? data_byte(96 + i) : 0xff);
+    }
+}
+
+/* Reading the spare bytes too is the same as reading without correction. */
+static void test_read_all(void)
+{
+    unsigned page = 9 * PAGES_PER_BLOCK;
+
+    setup();
+    fill_buffer();
+    program_page(page, false);
+    set_ecc(false);
+    set_page(page);
+    set(READ_LOCATION_0, LAST_LOCATION | CODEWORD << 16);
+    set(FLASH_CMD, OP_READ_ALL);
+    set(EXEC_CMD, 1);
+    queue_commands();
+    queue(PIPE_READ, BUFFER + 0x4000, CODEWORD, 0);
+    for (unsigned i = 0; i < CODEWORD; i++) {
+        g_assert_cmphex(readb(BUFFER + 0x4000 + i), ==, readb(BUFFER + i));
+    }
+}
+
 /* The largest codeword that the setup can describe */
 static void test_largest_codeword(void)
 {
@@ -560,6 +613,8 @@ int main(int argc, char **argv)
     qtest_add_func("/qcom-qpic-nand/program", test_program);
     qtest_add_func("/qcom-qpic-nand/erase", test_erase);
     qtest_add_func("/qcom-qpic-nand/wait-for-data", test_wait_for_data);
+    qtest_add_func("/qcom-qpic-nand/short-program", test_short_program);
+    qtest_add_func("/qcom-qpic-nand/read-all", test_read_all);
     qtest_add_func("/qcom-qpic-nand/largest-codeword", test_largest_codeword);
     qtest_add_func("/qcom-qpic-nand/setup-during-transfer",
                    test_setup_during_transfer);

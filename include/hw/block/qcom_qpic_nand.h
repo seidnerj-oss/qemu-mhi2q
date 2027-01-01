@@ -58,4 +58,11 @@ struct QcomQpicNandState {
 bool qcom_qpic_nand_read_page(QcomQpicNandState *s, uint32_t page, void *buf,
                               uint32_t len);
 
+/*
+ * Find the newest partition table of the flash and copy it to @buf, like the
+ * boot loader.  Returns false if there is none.
+ */
+#define QCOM_QPIC_NAND_PARTITIONS_SIZE  (16 + 48 * 28)
+bool qcom_qpic_nand_find_partitions(QcomQpicNandState *s, void *buf);
+
 #endif /* HW_BLOCK_QCOM_QPIC_NAND_H */

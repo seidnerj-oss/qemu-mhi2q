@@ -445,68 +445,13 @@ static const MemoryRegionOps ipc_ops = {
     .valid.max_access_size = 4,
 };
 
-/*
- * The flash partitions.  The boot loader keeps them in a block of the flash
- * whose first page names it, with the newest one having the highest age, and
- * copies the table on the second page to shared memory.  See the "qcomsmem"
- * partition parser of Linux for the table.
- */
-#define PARTITION_BLOCKS        64  /* to search */
-#define PARTITION_BLOCK_MAGIC1  0xfe569fac
-#define PARTITION_BLOCK_MAGIC2  0xcd7f127a
-#define PARTITION_TABLE_MAGIC1  0x55ee73aa
-#define PARTITION_TABLE_MAGIC2  0xe35ebddb
-
-typedef struct QEMU_PACKED PartitionTable {
-    uint32_t magic1;
-    uint32_t magic2;
-    uint32_t version;
-    uint32_t count;             /* in the block's first page: the age */
-    struct QEMU_PACKED {
-        char name[16];
-        uint32_t offset;        /* in blocks, like the length */
-        uint32_t length;
-        uint8_t attributes[4];
-    } entry[48];
-} PartitionTable;
-
-/* Find the newest table.  Returns false if there is none. */
-static bool mdm9607_find_partitions(Mdm9607MachineState *mms,
-                                    PartitionTable *newest)
-{
-    PartitionTable t;
-    uint32_t age = 0;
-    bool found = false;
-
-    for (uint32_t i = 0; i < PARTITION_BLOCKS; i++) {
-        uint32_t page = i * NAND_PAGES_PER_BLOCK, this_age;
-
-        if (!qcom_qpic_nand_read_page(mms->nand, page, &t, sizeof(t)) ||
-            le32_to_cpu(t.magic1) != PARTITION_BLOCK_MAGIC1 ||
-            le32_to_cpu(t.magic2) != PARTITION_BLOCK_MAGIC2) {
-            continue;
-        }
-        this_age = le32_to_cpu(t.count);
-        if ((found && this_age <= age) ||
-            !qcom_qpic_nand_read_page(mms->nand, page + 1, &t, sizeof(t)) ||
-            le32_to_cpu(t.magic1) != PARTITION_TABLE_MAGIC1 ||
-            le32_to_cpu(t.magic2) != PARTITION_TABLE_MAGIC2) {
-            continue;
-        }
-        *newest = t;
-        age = this_age;
-        found = true;
-    }
-    return found;
-}
-
 static void mdm9607_init_smem(Mdm9607MachineState *mms)
 {
-    PartitionTable partitions;
+    uint8_t partitions[QCOM_QPIC_NAND_PARTITIONS_SIZE];
     const QcomSmemItem items[] = {
-        { QCOM_SMEM_ITEM_PARTITIONS, &partitions, sizeof(partitions) },
+        { QCOM_SMEM_ITEM_PARTITIONS, partitions, sizeof(partitions) },
     };
-    bool found = mdm9607_find_partitions(mms, &partitions);
+    bool found = qcom_qpic_nand_find_partitions(mms->nand, partitions);
 
     stub_word(mms, SMEM_INFO_REG)->val =
         qcom_smem_init(SMEM_BASE, SMEM_SIZE, items,

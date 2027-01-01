@@ -48,6 +48,7 @@
 #define R_BAM_IRQ_SRCS_EE       0x1800
 #define R_BAM_IRQ_SRCS_MSK_EE   0x1804
 #define R_BAM_IRQ_SRCS_UNMSK_EE 0x1808
+#define R_BAM_PIPE_ATTR_EE      0x180c
 #define EE_STRIDE               0x80
 
 /* Per pipe, at n * 0x80 */
@@ -97,6 +98,7 @@ static const struct {
 #define BAM_CTRL_EN             BIT(1)
 #define BAM_IRQ_SRCS_BAM        BIT(31)
 
+#define PIPE_ATTR_ENABLED       BIT(31)
 #define P_CTRL_EN               BIT(1)
 
 #define P_IRQ_PRCSD_DESC        BIT(0)
@@ -412,7 +414,7 @@ static hwaddr qcom_bam_reg(QcomBamState *s, hwaddr addr)
     hwaddr ee_stride = s->layout_v1_7 ? V1_7_PAGE : EE_STRIDE;
 
     reg = addr - ee_base - s->ee * ee_stride;
-    if (addr >= ee_base && reg <= 8) {
+    if (addr >= ee_base && reg <= R_BAM_PIPE_ATTR_EE - R_BAM_IRQ_SRCS_EE) {
         return R_BAM_IRQ_SRCS_EE + reg;
     }
     if (!s->layout_v1_7) {
@@ -466,6 +468,10 @@ static uint64_t qcom_bam_read(void *opaque, hwaddr offset, unsigned size)
     case R_BAM_IRQ_SRCS_MSK:
     case R_BAM_IRQ_SRCS_MSK_EE:
         return s->irq_srcs_msk;
+    case R_BAM_PIPE_ATTR_EE:
+        /* Which pipes belong to others is not modeled. */
+        return (s->ctrl & BAM_CTRL_EN ? PIPE_ATTR_ENABLED : 0) |
+               MAKE_64BIT_MASK(0, s->num_pipes);
     case R_BAM_IRQ_STTS:
     case R_BAM_IRQ_CLR:
         return 0;
