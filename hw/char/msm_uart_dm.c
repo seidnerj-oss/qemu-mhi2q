@@ -207,11 +207,41 @@ static uint32_t msm_uart_dm_pop(MSMUartDMState *s)
     return word;
 }
 
+/*
+ * Version 1.4 has its registers at new offsets too.  See the "msm_serial"
+ * driver of Linux and its early console.
+ */
+static hwaddr msm_uart_dm_old_offset(hwaddr addr, bool is_write)
+{
+    switch (addr) {
+    case 0xa0:                  /* CSR */
+        return is_write ? R_SR_CSR : addr;
+    case 0xa4:                  /* SR */
+        return is_write ? addr : R_SR_CSR;
+    case 0xa8:                  /* CR */
+        return is_write ? R_CR_MISR : addr;
+    case 0xac:                  /* MISR */
+        return is_write ? addr : R_CR_MISR;
+    case 0xb0:                  /* IMR */
+        return is_write ? R_IMR_ISR : addr;
+    case 0xb4:                  /* ISR */
+        return is_write ? addr : R_IMR_ISR;
+    case 0xbc:                  /* RX_TOTAL_SNAP */
+        return is_write ? addr : R_RX_TOTAL_SNAP;
+    case 0x100 ... 0x13c:       /* TF */
+        return is_write ? R_TF_RF : addr;
+    case 0x140 ... 0x17c:       /* RF */
+        return is_write ? addr : R_TF_RF;
+    }
+    return addr;
+}
+
 static uint64_t msm_uart_dm_read(void *opaque, hwaddr addr, unsigned size)
 {
     MSMUartDMState *s = opaque;
     uint64_t value = 0;
 
+    addr = msm_uart_dm_old_offset(addr, false);
     switch (addr) {
     case R_MR1:
         value = s->mr1;
@@ -287,6 +317,7 @@ static void msm_uart_dm_write(void *opaque, hwaddr addr, uint64_t value,
 {
     MSMUartDMState *s = opaque;
 
+    addr = msm_uart_dm_old_offset(addr, true);
     if (addr < R_TF_RF) {
         trace_msm_uart_dm_write(s->iomem.addr, addr, value);
     }
