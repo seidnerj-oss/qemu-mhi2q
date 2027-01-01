@@ -102,8 +102,8 @@ only check them against a limit or a list of values that they know:
 - the revision of the DMA engines of the flash controller and the crypto engine,
   with four execution environments, and the number of their pipes
 - the ID of the flash chip
-- the lines for state bits (SMSM) and point-to-point signals (SMP2P) between the
-  modem and the application processor: those after the line for channels
+- the bit that interrupts the application processor for state bits (SMSM): the one
+  between those for channels and for point-to-point signals
 - the number with which the power switch of the satellite positioning block
   reports that it is on, and the bits with which a clock of that block is
   stopped and reports that it runs

@@ -362,6 +362,10 @@ config QCOM_SMEM
 config QCOM_PROC_LINK
     bool
 
+config QCOM_MSS_LOADER
+    bool
+    select QCOM_PROC_LINK
+
 config QCOM_SMD_PEER
     bool
 

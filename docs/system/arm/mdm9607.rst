@@ -69,6 +69,13 @@ control file, and a socket between them. Begin with new, empty files each time::
       -chardev socket,id=link,path=link.sock,reconnect-ms=100 \
       -kernel modem.elf ...
 
+With ``-kernel`` the modem starts as soon as the shared memory is ready. Without
+it, Linux loads the modem from its flash partition, as on the chip, and the modem
+starts when the image is complete. The machine answers as the boot ROM and the
+program that checks the image (MBA) would, but it runs neither of them and checks
+no signature. Linux can load the modem again; then only the modem resets. Use one
+way or the other: a Linux that loads the modem overwrites one that already runs.
+
 The start order does not matter. The application processor's machine prepares the
 shared memory, and the modem waits for that. The link carries the interrupts for
 shared memory channels (SMD), state bits (SMSM) and point-to-point signals
@@ -83,6 +90,8 @@ These values are assumptions, because no public document gives them:
   memory, 32 words; Linux stops if it does not know the version or finds no
   memory
 - the use of both serial ports for the console
+- the numbers of processors and words for the state bits in shared memory, 5 and
+  8, which the modem asks for; on the chip a boot loader sets them
 - the contents of the flash after the end of a page that Linux programs only in
   part: erased
 - the owners of the pipes of the flash's DMA engine: each processor sees all of

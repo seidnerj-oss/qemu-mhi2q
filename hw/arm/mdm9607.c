@@ -26,6 +26,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/dma/qcom_bam.h"
 #include "hw/intc/arm_gic.h"
+#include "hw/misc/qcom-mss-loader.h"
 #include "hw/misc/qcom-proc-link.h"
 #include "hw/misc/qcom-smem.h"
 #include "hw/misc/qcom-spmi-pmic-arb.h"
@@ -119,6 +120,7 @@ static const struct {
 #define MODEM_SPI               25
 
 #define HW_LOCKS_BASE           0x01905000
+#define MSS_LOADER_BASE         0x04020000
 
 /* Clearing this register turns the power off or restarts the chip. */
 #define PS_HOLD                 0x004ab000
@@ -496,7 +498,16 @@ static void mdm9607_init_nand(Mdm9607LinuxState *s)
     DeviceState *bam = qdev_new(TYPE_QCOM_BAM);
     DeviceState *nand = qdev_new(TYPE_QCOM_QPIC_NAND);
     uint8_t partitions[QCOM_QPIC_NAND_PARTITIONS_SIZE];
+    /*
+     * The number of processors that watch state words, and of words.  Linux
+     * makes room for this many, or for 3 processors if the item is missing.
+     * The modem stops if it then finds less room than it needs, which is 5.
+     */
+    static const uint32_t smsm_size[4] = {
+        const_le32(5), const_le32(8),
+    };
     const QcomSmemItem items[] = {
+        { QCOM_SMEM_ITEM_SMSM_SIZE, smsm_size, sizeof(smsm_size) },
         { QCOM_SMEM_ITEM_PARTITIONS, partitions, sizeof(partitions) },
     };
     bool found;
@@ -530,13 +541,14 @@ static void mdm9607_init_nand(Mdm9607LinuxState *s)
     found = qcom_qpic_nand_find_partitions(QCOM_QPIC_NAND(nand), partitions);
     stub_word(s, SMEM_INFO_REG)->val =
         qcom_smem_init(SMEM_BASE, SMEM_SIZE, items,
-                       found ? ARRAY_SIZE(items) : 0);
+                       found ? ARRAY_SIZE(items) : ARRAY_SIZE(items) - 1);
 }
 
 static void mdm9607_init_link(Mdm9607LinuxState *s)
 {
     s->link = qcom_proc_link_create(MACHINE(s), s->link_chardev,
-                                    s->link_control, true, HW_LOCKS_BASE);
+                                    s->link_control, true, false,
+                                    HW_LOCKS_BASE);
     for (int i = 0; i < QCOM_PROC_LINK_LINES; i++) {
         qdev_connect_gpio_out_named(s->link, "interrupt", i,
                                     qdev_get_gpio_in(s->gic, MODEM_SPI + i));
@@ -593,6 +605,11 @@ static void mdm9607_linux_init(MachineState *ms)
     if (s->link_chardev || s->link_control) {
         mdm9607_init_link(s);
     }
+    dev = SYS_BUS_DEVICE(qdev_new(TYPE_QCOM_MSS_LOADER));
+    object_property_set_link(OBJECT(dev), "link", OBJECT(s->link),
+                             &error_fatal);
+    sysbus_realize_and_unref(dev, &error_fatal);
+    sysbus_mmio_map(dev, 0, MSS_LOADER_BASE);
 
     for (int i = 0; i < ARRAY_SIZE(uarts); i++) {
         dev = SYS_BUS_DEVICE(qdev_new(TYPE_MSM_UART_DM));

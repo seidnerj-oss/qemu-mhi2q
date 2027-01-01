@@ -1232,6 +1232,82 @@ static void test_link_reset(void)
     link_quit(&l);
 }
 
+/* What the boot ROM and the checking program of the modem answer */
+#define LOADER          0x04020000
+#define LOADER_MBA      (LOADER + 0x00)
+#define LOADER_PBL_STATUS (LOADER + 0x04)
+#define LOADER_COMMAND  (LOADER + 0x08)
+#define LOADER_STATUS   (LOADER + 0x0c)
+#define LOADER_METADATA (LOADER + 0x10)
+#define LOADER_LENGTH   (LOADER + 0x18)
+#define METADATA        (DDR_BASE + 0x01100000)
+
+/* The application processor loads the modem, and can do that again. */
+static void test_link_boot(void)
+{
+    const uint32_t size = sizeof(int_guest), half = size / 2;
+    struct {
+        Elf32_Ehdr eh;
+        Elf32_Phdr ph[3];
+    } elf = {
+        .eh = {
+            .e_ident = { ELFMAG0, ELFMAG1, ELFMAG2, ELFMAG3,
+                         ELFCLASS32, ELFDATA2LSB, EV_CURRENT },
+            .e_entry = cpu_to_le32(DDR_BASE),
+            .e_phoff = cpu_to_le32(sizeof(Elf32_Ehdr)),
+            .e_phnum = cpu_to_le16(3),
+        },
+        .ph = {
+            /* The hashes do not count. */
+            { .p_type = cpu_to_le32(PT_LOAD), .p_memsz = cpu_to_le32(0x1000),
+              .p_flags = cpu_to_le32(2 << 24) },
+            { .p_type = cpu_to_le32(PT_LOAD), .p_memsz = cpu_to_le32(half) },
+            { .p_type = cpu_to_le32(PT_LOAD),
+              .p_memsz = cpu_to_le32(size - half) },
+        },
+    };
+    Linked l;
+
+    if (!link_init(&l)) {
+        return;
+    }
+    l.arm = link_start(&l, true, "");
+    l.modem = link_start(&l, false, "-accel tcg");
+    qtest_writel(l.arm, ARM_GIC_CONFIG, ARM_GIC_EDGE);
+
+    /* An image without a header is not accepted. */
+    qtest_writel(l.arm, LOADER_MBA, DDR_BASE + 0x01200000);
+    g_assert_cmpuint(qtest_readl(l.arm, LOADER_PBL_STATUS), ==, 1);
+    qtest_writel(l.arm, LOADER_METADATA, METADATA);
+    qtest_writel(l.arm, LOADER_COMMAND, 1);
+    g_assert_cmphex(qtest_readl(l.arm, LOADER_STATUS), ==, 0xffffffff);
+
+    qtest_memwrite(l.arm, METADATA, &elf, sizeof(elf));
+    for (int i = 0; i < ARRAY_SIZE(int_guest); i++) {
+        qtest_writel(l.arm, DDR_BASE + i * 4, int_guest[i]);
+    }
+    for (int i = 0; i < 2; i++) {
+        qtest_writel(l.arm, INT_READY, 0);
+        qtest_writel(l.arm, LOADER_MBA, DDR_BASE + 0x01200000);
+        g_assert_cmpuint(qtest_readl(l.arm, LOADER_STATUS), ==, 1);
+        qtest_writel(l.arm, LOADER_METADATA, METADATA);
+        qtest_writel(l.arm, LOADER_COMMAND, 1);
+        g_assert_cmpuint(qtest_readl(l.arm, LOADER_STATUS), ==, 3);
+        qtest_writel(l.arm, LOADER_LENGTH, 0);
+        qtest_writel(l.arm, LOADER_COMMAND, 2);
+        qtest_writel(l.arm, LOADER_LENGTH, half);
+        g_usleep(50 * 1000);
+        g_assert_cmpuint(qtest_readl(l.arm, LOADER_STATUS), ==, 3);
+        g_assert_cmpuint(qtest_readl(l.arm, INT_READY), ==, 0);
+        qtest_writel(l.arm, LOADER_LENGTH, size);
+        g_assert_cmpuint(qtest_readl(l.arm, LOADER_STATUS), ==, 4);
+        wait_for(l.arm, INT_READY, 3);
+    }
+    /* Only the modem was reset. */
+    g_assert_cmphex(qtest_readl(l.arm, ARM_GIC_CONFIG), ==, ARM_GIC_EDGE);
+    link_quit(&l);
+}
+
 /* Without a kernel there was no boot loader. */
 static void test_no_shared_memory(void)
 {
@@ -1269,6 +1345,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/link/doorbells", test_link_doorbells);
     qtest_add_func("/mdm9607/link/locks", test_link_locks);
     qtest_add_func("/mdm9607/link/reset", test_link_reset);
+    qtest_add_func("/mdm9607/link/boot", test_link_boot);
     qtest_start("-machine mdm9607-modem");
     ret = g_test_run();
     qtest_end();

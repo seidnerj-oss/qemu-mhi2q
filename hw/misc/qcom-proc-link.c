@@ -23,6 +23,7 @@
 #include "trace.h"
 
 /* Events: one bit for each interrupt line, and these */
+#define EVENT_BOOT              BIT(29)
 #define EVENT_START             BIT(30)
 #define EVENT_RESET             BIT(31)
 
@@ -31,6 +32,7 @@
 struct QcomProcLinkControl {
     uint32_t pending[2];        /* events for the owner, and for the other */
     uint32_t lock[QCOM_PROC_LINK_LOCKS]; /* who holds it, or 0 */
+    uint32_t entry;             /* where the other CPU starts */
 };
 
 /*
@@ -53,8 +55,24 @@ static void link_start(QcomProcLinkState *s)
     s->running = true;
     if (s->owner) {
         link_send(s, EVENT_START);
-    } else {
+    } else if (!s->wait_for_boot || s->boot_after_reset) {
+        s->booted = true;
+        s->boot_after_reset = false;
         qemu_irq_pulse(s->start);
+    }
+}
+
+static void link_boot(QcomProcLinkState *s)
+{
+    if (s->booted) {
+        /* The owner has loaded the program again.  Only this side resets. */
+        s->reset_by_peer = true;
+        s->start_after_reset = true;
+        s->boot_after_reset = true;
+        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+    } else {
+        s->boot_after_reset = true;
+        link_start(s);
     }
 }
 
@@ -84,7 +102,12 @@ static void link_receive(QcomProcLinkState *s)
     }
     if (events & EVENT_RESET) {
         s->reset_by_peer = true;
+        s->boot_after_reset = false;
         qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+    }
+    if ((events & EVENT_BOOT) && s->wait_for_boot && s->running &&
+        !s->reset_by_peer) {
+        link_boot(s);
     }
     for (int i = 0; i < QCOM_PROC_LINK_LINES; i++) {
         if (events & BIT(i)) {
@@ -165,6 +188,7 @@ static void qcom_proc_link_reset_hold(Object *obj, ResetType type)
         timer_del(s->timer);
     }
     s->running = false;
+    s->booted = false;
     s->reset_by_peer = false;
     s->start_after_reset = false;
 }
@@ -200,9 +224,22 @@ static void qcom_proc_link_realize(DeviceState *dev, Error **errp)
                              NULL, s, NULL, true);
 }
 
+void qcom_proc_link_boot(DeviceState *dev, uint32_t entry)
+{
+    QcomProcLinkState *s = QCOM_PROC_LINK(dev);
+
+    qatomic_set(&s->control->entry, entry);
+    link_send(s, EVENT_BOOT);
+}
+
+uint32_t qcom_proc_link_entry(DeviceState *dev)
+{
+    return qatomic_read(&QCOM_PROC_LINK(dev)->control->entry);
+}
+
 DeviceState *qcom_proc_link_create(MachineState *ms, const char *chardev,
                                    const char *control, bool owner,
-                                   hwaddr locks_base)
+                                   bool wait_for_boot, hwaddr locks_base)
 {
     DeviceState *dev = qdev_new(TYPE_QCOM_PROC_LINK);
     Chardev *chr = chardev ? qemu_chr_find(chardev) : NULL;
@@ -221,6 +258,7 @@ DeviceState *qcom_proc_link_create(MachineState *ms, const char *chardev,
         exit(EXIT_FAILURE);
     }
     qdev_prop_set_bit(dev, "owner", owner);
+    qdev_prop_set_bit(dev, "wait-for-boot", wait_for_boot);
     qdev_prop_set_chr(dev, "chardev", chr);
     object_property_set_link(OBJECT(dev), "control", backend, &error_fatal);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
@@ -230,6 +268,7 @@ DeviceState *qcom_proc_link_create(MachineState *ms, const char *chardev,
 
 static const Property qcom_proc_link_properties[] = {
     DEFINE_PROP_BOOL("owner", QcomProcLinkState, owner, false),
+    DEFINE_PROP_BOOL("wait-for-boot", QcomProcLinkState, wait_for_boot, false),
     DEFINE_PROP_LINK("control", QcomProcLinkState, backend,
                      TYPE_MEMORY_BACKEND, HostMemoryBackend *),
     DEFINE_PROP_CHR("chardev", QcomProcLinkState, chr),

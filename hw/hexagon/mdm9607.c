@@ -416,8 +416,8 @@ static const MemoryRegionOps stub_ops = {
 #define RPM_L2VIC_IRQ           32
 #define APPS_SMD_L2VIC_IRQ      36
 /*
- * The lines of the link begin at the two SMD numbers above.  That the other
- * lines follow in the order of the link is an assumption.
+ * The lines of the link begin at the two SMD numbers above and follow in its
+ * order.  The bit for SMSM is an assumption.
  */
 #define IPC_APPS_SHIFT          4
 
@@ -575,14 +575,22 @@ static void mdm9607_init_smd_peers(Mdm9607MachineState *mms)
 
 static void mdm9607_run_cpu(CPUState *cs, run_on_cpu_data data)
 {
+    Mdm9607MachineState *mms = data.host_ptr;
+
+    if (!MACHINE(mms)->kernel_filename) {
+        cpu_set_pc(cs, qcom_proc_link_entry(mms->link));
+    }
     cs->halted = 0;
 }
 
-/* The application processor has prepared the shared memory. */
+/*
+ * The application processor has prepared the shared memory and, if there is no
+ * kernel option, loaded the program of the modem.
+ */
 static void mdm9607_start(void *opaque, int n, int level)
 {
     if (level) {
-        async_run_on_cpu(first_cpu, mdm9607_run_cpu, RUN_ON_CPU_NULL);
+        async_run_on_cpu(first_cpu, mdm9607_run_cpu, RUN_ON_CPU_HOST_PTR(opaque));
     }
 }
 
@@ -596,7 +604,9 @@ static void mdm9607_init_link(Mdm9607MachineState *mms)
         exit(EXIT_FAILURE);
     }
     mms->link = qcom_proc_link_create(MACHINE(mms), mms->link_chardev,
-                                      mms->link_control, false, HW_LOCKS_BASE);
+                                      mms->link_control, false,
+                                      !MACHINE(mms)->kernel_filename,
+                                      HW_LOCKS_BASE);
     for (int i = 0; i < QCOM_PROC_LINK_LINES; i++) {
         qdev_connect_gpio_out_named(mms->link, "interrupt", i,
                                     qdev_get_gpio_in(hms->l2vic,

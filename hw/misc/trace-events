@@ -491,6 +491,10 @@ qcom_spmi_transaction(const char *dir, unsigned slave, unsigned reg, unsigned le
 qcom_smd_peer_state(const char *channel, bool open) "%s open %d"
 qcom_smd_peer_data(const char *channel, const char *direction, uint32_t length) "%s %s the guest: %u bytes"
 
+# qcom-mss-loader.c
+qcom_mss_loader_write(uint64_t addr, uint64_t value) "0x%02" PRIx64 " value 0x%08" PRIx64
+qcom_mss_loader_start(uint32_t entry, uint32_t size) "entry 0x%08x size 0x%x"
+
 # qcom-proc-link.c
 qcom_proc_link_send(uint32_t events) "0x%08x"
 qcom_proc_link_receive(uint32_t events) "0x%08x"

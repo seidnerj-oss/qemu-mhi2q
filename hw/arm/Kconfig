@@ -834,6 +834,7 @@ config MDM9607_LINUX
     select HEX_QTIMER
     select MSM_UART_DM
     select QCOM_BAM
+    select QCOM_MSS_LOADER
     select QCOM_PROC_LINK
     select QCOM_QPIC_NAND
     select QCOM_SCM

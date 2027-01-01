@@ -19,6 +19,7 @@
 /* Items of shared memory, by number */
 #define QCOM_SMEM_ITEM_PARTITIONS   9
 #define QCOM_SMEM_ITEM_SOCINFO      137
+#define QCOM_SMEM_ITEM_SMSM_SIZE    419
 
 typedef struct QcomSmemItem {
     uint32_t item;

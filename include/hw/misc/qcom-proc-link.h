@@ -38,6 +38,8 @@ enum {
  *
  * QEMU interface:
  *  + Property "owner": this machine prepares the shared RAM
+ *  + Property "wait-for-boot": the CPU only runs after qcom_proc_link_boot() in
+ *    the owner; without it, as soon as the shared RAM is ready
  *  + Property "control": the memory backend of the control file
  *  + Property "chardev": the connection to the other process
  *  + Unnamed GPIO inputs: interrupts to the other processor
@@ -59,10 +61,13 @@ struct QcomProcLinkState {
     QEMUTimer *timer;
     QcomProcLinkControl *control;
     bool running;               /* since the last reset */
+    bool booted;
     bool reset_by_peer;         /* requested, but not done yet */
     bool start_after_reset;
+    bool boot_after_reset;
 
     bool owner;
+    bool wait_for_boot;
     HostMemoryBackend *backend;
     CharFrontend chr;
 };
@@ -74,6 +79,12 @@ struct QcomProcLinkState {
  */
 DeviceState *qcom_proc_link_create(MachineState *ms, const char *chardev,
                                    const char *control, bool owner,
-                                   hwaddr locks_base);
+                                   bool wait_for_boot, hwaddr locks_base);
+
+/* In the owner: start the CPU of the other machine at @entry. */
+void qcom_proc_link_boot(DeviceState *dev, uint32_t entry);
+
+/* In the other machine: that address. */
+uint32_t qcom_proc_link_entry(DeviceState *dev);
 
 #endif
