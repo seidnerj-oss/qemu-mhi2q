@@ -481,5 +481,8 @@ os81118_inic_msg(const char *dir, unsigned len, const char *hex) "%s len %u: %s"
 tt_atlantis_prcm_read(uint32_t domain, uint64_t offset, uint64_t data) "domain 0x%02x offset 0x%" PRIx64 " data 0x%" PRIx64
 tt_atlantis_prcm_write(uint32_t domain, uint64_t offset, uint64_t data) "domain 0x%02x offset 0x%" PRIx64 " data 0x%" PRIx64
 
+# qcom-crypto.c
+qcom_crypto_go(uint32_t encr, uint32_t auth, uint32_t encr_size, uint32_t auth_size) "cipher setup 0x%08x hash setup 0x%08x cipher size %u hash size %u"
+
 # qcom-spmi-pmic-arb.c
 qcom_spmi_transaction(const char *dir, unsigned slave, unsigned reg, unsigned len, uint32_t data0, uint32_t data1) "%s slave %u reg 0x%04x len %u data 0x%08x 0x%08x"

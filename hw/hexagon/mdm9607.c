@@ -28,6 +28,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/hexagon/hex-subsys.h"
 #include "hw/hexagon/hexagon.h"
+#include "hw/misc/qcom-crypto.h"
 #include "hw/misc/qcom-spmi-pmic-arb.h"
 #include "system/address-spaces.h"
 #include "system/blockdev.h"
@@ -105,13 +106,20 @@ static const MemoryRegionOps prng_ops = {
 #define NAND_BAM_EE_MODEM       1
 #define NAND_BAM_FIRST_PIPE     3 /* of the modem */
 #define NAND_BAM_L2VIC_IRQ      77
-/* Execution environments in bits 11:8, and command descriptors */
-#define NAND_BAM_REVISION       (BIT(23) | 4 << 8 | 0x25)
 /* An ordinary ONFI chip.  Guests read its geometry from it. */
 #define NAND_CHIP_ID            0x2690ac2c
 #define NAND_PAGE_SIZE          4096
 #define NAND_SPARE_SIZE         256
 #define NAND_PAGES_PER_BLOCK    64
+
+/* The crypto engine of the modem and its DMA engine */
+#define CRYPTO_BASE             0x041fa000
+#define CRYPTO_BAM_BASE         0x041c4000
+#define CRYPTO_BAM_PIPES        8
+#define CRYPTO_BAM_L2VIC_IRQ    74
+
+/* Execution environments in bits 11:8, and command descriptors */
+#define BAM_REVISION            (BIT(23) | 4 << 8 | 0x25)
 
 /* Catch-all for devices that are not modeled */
 typedef struct StubWord {
@@ -717,24 +725,47 @@ static uint32_t mdm9607_load_image(MachineState *ms)
     return entry;
 }
 
+/* Both BAMs are of one kind.  @enabled: another processor has turned it on. */
+static DeviceState *mdm9607_create_bam(HexagonCommonMachineState *hms,
+                                       hwaddr base, int irq, uint32_t pipes,
+                                       uint8_t ee, bool enabled)
+{
+    DeviceState *bam = qdev_new(TYPE_QCOM_BAM);
+
+    qdev_prop_set_uint32(bam, "num-pipes", pipes);
+    qdev_prop_set_bit(bam, "layout-v1-7", true);
+    qdev_prop_set_bit(bam, "enabled", enabled);
+    qdev_prop_set_uint32(bam, "revision", BAM_REVISION);
+    qdev_prop_set_uint8(bam, "ee", ee);
+    object_property_set_link(OBJECT(bam), "memory", OBJECT(get_system_memory()),
+                             &error_fatal);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(bam), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(bam), 0, base);
+    sysbus_connect_irq(SYS_BUS_DEVICE(bam), 0,
+                       qdev_get_gpio_in(hms->l2vic, irq));
+    return bam;
+}
+
+static void mdm9607_init_crypto(HexagonCommonMachineState *hms)
+{
+    DeviceState *bam = mdm9607_create_bam(hms, CRYPTO_BAM_BASE,
+                                          CRYPTO_BAM_L2VIC_IRQ,
+                                          CRYPTO_BAM_PIPES, 0, false);
+    DeviceState *crypto = qdev_new(TYPE_QCOM_CRYPTO);
+
+    object_property_set_link(OBJECT(crypto), "bam", OBJECT(bam), &error_fatal);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(crypto), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(crypto), 0, CRYPTO_BASE);
+}
+
 static void mdm9607_init_nand(Mdm9607MachineState *mms)
 {
     HexagonCommonMachineState *hms = HEXAGON_COMMON_MACHINE(mms);
     DriveInfo *dinfo = drive_get(IF_MTD, 0, 0);
-    DeviceState *bam = qdev_new(TYPE_QCOM_BAM);
+    DeviceState *bam = mdm9607_create_bam(hms, NAND_BAM_BASE,
+                                          NAND_BAM_L2VIC_IRQ, NAND_BAM_PIPES,
+                                          NAND_BAM_EE_MODEM, true);
     DeviceState *nand = qdev_new(TYPE_QCOM_QPIC_NAND);
-
-    qdev_prop_set_uint32(bam, "num-pipes", NAND_BAM_PIPES);
-    qdev_prop_set_bit(bam, "layout-v1-7", true);
-    qdev_prop_set_bit(bam, "enabled", true);
-    qdev_prop_set_uint32(bam, "revision", NAND_BAM_REVISION);
-    qdev_prop_set_uint8(bam, "ee", NAND_BAM_EE_MODEM);
-    object_property_set_link(OBJECT(bam), "memory", OBJECT(get_system_memory()),
-                             &error_fatal);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(bam), &error_fatal);
-    sysbus_mmio_map(SYS_BUS_DEVICE(bam), 0, NAND_BAM_BASE);
-    sysbus_connect_irq(SYS_BUS_DEVICE(bam), 0,
-                       qdev_get_gpio_in(hms->l2vic, NAND_BAM_L2VIC_IRQ));
 
     object_property_set_link(OBJECT(nand), "bam", OBJECT(bam), &error_fatal);
     qdev_prop_set_uint8(nand, "first-pipe", NAND_BAM_FIRST_PIPE);
@@ -795,6 +826,7 @@ static void mdm9607_init(MachineState *ms)
     sysbus_mmio_map(spmi, 4, SPMI_CNFG_BASE);
     sysbus_connect_irq(spmi, 0, qdev_get_gpio_in(hms->l2vic, SPMI_L2VIC_IRQ));
     mdm9607_init_nand(mms);
+    mdm9607_init_crypto(hms);
 
     for (int i = 0; i < MDM9607_THREADS; i++) {
         cpus[i] = HEXAGON_CPU(object_new(ms->cpu_type));

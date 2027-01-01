@@ -353,5 +353,8 @@ config GEMINI_SYSREGS
 config QCOM_QDSP6SS_CLK
     bool
 
+config QCOM_CRYPTO
+    bool
+
 config QCOM_SPMI_PMIC_ARB
     bool
