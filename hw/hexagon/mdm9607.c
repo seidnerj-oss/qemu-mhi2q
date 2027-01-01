@@ -104,7 +104,32 @@ static const struct {
     uint32_t val;
 } stub_resets[] = {
     { 0x0194d000, 0x20090000 }, /* TCSR chip version: selects driver tables */
+    /*
+     * The PLL of the DSP: on and locked.  Guests change its frequency without
+     * turning it on, so whoever starts the DSP must have done that.
+     */
+    { 0x04080200, 0x80000007 },
 };
+
+/*
+ * Mode registers of PLLs.  They take new settings at once, and lock as soon as
+ * they are out of bypass and reset.  See the "alpha PLL" clocks of Linux.
+ */
+static const uint32_t stub_plls[] = {
+    0x04080200, /* the PLL of the DSP */
+};
+#define PLL_BYPASSNL            BIT(1)
+#define PLL_RESET_N             BIT(2)
+#define PLL_UPDATE              BIT(22)
+#define PLL_LOCK_DET            BIT(31)
+
+static uint32_t pll_mode(uint32_t val)
+{
+    const uint32_t on = PLL_BYPASSNL | PLL_RESET_N;
+
+    val &= ~(PLL_UPDATE | PLL_LOCK_DET);
+    return (val & on) == on ? val | PLL_LOCK_DET : val;
+}
 
 /* @addr is word aligned: accesses of every size share one register */
 static StubWord *stub_word(Mdm9607MachineState *mms, hwaddr addr)
@@ -150,6 +175,11 @@ static void stub_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     StubWord *w = stub_word(opaque, QEMU_ALIGN_DOWN(addr, 4));
 
     w->val = deposit32(w->val, (addr & 3) * 8, size * 8, val);
+    for (int i = 0; i < ARRAY_SIZE(stub_plls); i++) {
+        if (stub_plls[i] == QEMU_ALIGN_DOWN(addr, 4)) {
+            w->val = pll_mode(w->val);
+        }
+    }
     stub_log("write", addr, val, ++w->writes);
 }
 

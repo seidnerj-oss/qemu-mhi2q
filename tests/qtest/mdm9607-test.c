@@ -16,6 +16,7 @@
 #define PRNG_STATUS     0x00022004
 #define CHIP_VERSION    0x0194d000
 #define UNMODELED       0x01900000
+#define PLL_MODE        0x04080200
 #define SMEM_BASE       0x87d00000
 #define SMEM_SIZE       0x00100000
 #define SMEM_INFO_REG   0x0193d000
@@ -73,6 +74,26 @@ static void test_unmodeled_narrow(void)
     g_assert_cmphex(readl(reg), ==, 0x4433aa11);
     writew(reg + 2, 0xbbcc);
     g_assert_cmphex(readl(reg), ==, 0xbbccaa11);
+}
+
+/* A PLL takes an update at once, and locks out of bypass and reset. */
+static void test_pll(void)
+{
+    /* It is already on when the guest starts. */
+    g_assert_cmphex(readl(PLL_MODE), ==, 1u << 31 | 7);
+    writel(PLL_MODE, 1 << 22 | 7);
+    g_assert_cmphex(readl(PLL_MODE), ==, 1u << 31 | 7);
+
+    writel(PLL_MODE, 1 << 22);
+    g_assert_cmphex(readl(PLL_MODE), ==, 0);
+    writel(PLL_MODE, 1 << 1);
+    g_assert_cmphex(readl(PLL_MODE), ==, 1 << 1);
+    writel(PLL_MODE, 1 << 22 | 3 << 1);
+    g_assert_cmphex(readl(PLL_MODE), ==, 1u << 31 | 3 << 1);
+    writel(PLL_MODE, 1u << 31 | 7);
+    g_assert_cmphex(readl(PLL_MODE), ==, 1u << 31 | 7);
+    writel(PLL_MODE, 1u << 31);
+    g_assert_cmphex(readl(PLL_MODE), ==, 0);
 }
 
 /* This core has no vector registers to print. */
@@ -471,6 +492,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/prng", test_prng);
     qtest_add_func("/mdm9607/unmodeled", test_unmodeled);
     qtest_add_func("/mdm9607/unmodeled-narrow", test_unmodeled_narrow);
+    qtest_add_func("/mdm9607/pll", test_pll);
     qtest_add_func("/mdm9607/info-registers", test_info_registers);
     qtest_add_func("/mdm9607/shared-memory", test_shared_memory);
     qtest_add_func("/mdm9607/rpm-channel", test_rpm_channel);
