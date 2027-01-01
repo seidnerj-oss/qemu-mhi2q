@@ -5,6 +5,8 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
+#include "elf.h"
 #include "libqtest-single.h"
 
 #define TCM_BASE        0x04400000
@@ -14,6 +16,9 @@
 #define PRNG_STATUS     0x00022004
 #define CHIP_VERSION    0x0194d000
 #define UNMODELED       0x01900000
+#define SMEM_BASE       0x87d00000
+#define SMEM_SIZE       0x00100000
+#define SMEM_INFO_REG   0x0193d000
 
 static void check_ram(uint64_t addr)
 {
@@ -79,6 +84,91 @@ static void test_info_registers(void)
     g_assert_null(strstr(out, "Vector Registers"));
 }
 
+/* Write an ELF image with one word of code, enough for -kernel. */
+static char *create_kernel(void)
+{
+    struct {
+        Elf32_Ehdr eh;
+        Elf32_Phdr ph;
+        uint32_t code;
+    } elf = {
+        .eh = {
+            .e_ident = { ELFMAG0, ELFMAG1, ELFMAG2, ELFMAG3,
+                         ELFCLASS32, ELFDATA2LSB, EV_CURRENT },
+            .e_type = cpu_to_le16(ET_EXEC),
+            .e_machine = cpu_to_le16(EM_HEXAGON),
+            .e_version = cpu_to_le32(EV_CURRENT),
+            .e_entry = cpu_to_le32(DDR_BASE),
+            .e_phoff = cpu_to_le32(sizeof(Elf32_Ehdr)),
+            .e_ehsize = cpu_to_le16(sizeof(Elf32_Ehdr)),
+            .e_phentsize = cpu_to_le16(sizeof(Elf32_Phdr)),
+            .e_phnum = cpu_to_le16(1),
+        },
+        .ph = {
+            .p_type = cpu_to_le32(PT_LOAD),
+            .p_offset = cpu_to_le32(sizeof(Elf32_Ehdr) + sizeof(Elf32_Phdr)),
+            .p_vaddr = cpu_to_le32(DDR_BASE),
+            .p_paddr = cpu_to_le32(DDR_BASE),
+            .p_filesz = cpu_to_le32(4),
+            .p_memsz = cpu_to_le32(4),
+            .p_flags = cpu_to_le32(PF_R | PF_X),
+        },
+        .code = cpu_to_le32(0x7f00c000), /* nop */
+    };
+    GError *err = NULL;
+    char *path;
+    int fd = g_file_open_tmp("mdm9607-XXXXXX.elf", &path, &err);
+
+    g_assert_no_error(err);
+    g_assert_cmpint(write(fd, &elf, sizeof(elf)), ==, sizeof(elf));
+    close(fd);
+    return path;
+}
+
+/* With a kernel, shared memory looks like the boot loader has run. */
+static void test_shared_memory(void)
+{
+    g_autofree char *kernel = create_kernel();
+    g_autofree char *args = g_strdup_printf("-machine mdm9607-modem "
+                                            "-kernel %s", kernel);
+    QTestState *qts = qtest_init(args);
+    uint32_t info, heap = SMEM_BASE + 0xc0, toc = SMEM_BASE + 0xd0;
+    uint32_t end = 0;
+
+    unlink(kernel);
+    g_assert_cmphex(qtest_readl(qts, DDR_BASE), ==, 0x7f00c000);
+
+    info = qtest_readl(qts, SMEM_INFO_REG);
+    g_assert_cmphex(qtest_readl(qts, info), ==, 0x49494953);
+    g_assert_cmphex(qtest_readl(qts, info + 4), ==, SMEM_SIZE);
+    g_assert_cmphex(qtest_readl(qts, info + 8), ==, SMEM_BASE);
+
+    /* The fixed items follow each other up to the start of the heap. */
+    for (int i = 0; i < 9; i++) {
+        uint32_t offset = qtest_readl(qts, toc + i * 16 + 4);
+        uint32_t size = qtest_readl(qts, toc + i * 16 + 8);
+
+        g_assert_cmpuint(qtest_readl(qts, toc + i * 16), ==, 1);
+        end = MAX(end, offset + size);
+    }
+    g_assert_cmpuint(qtest_readl(qts, toc + 9 * 16), ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, heap), ==, 1);
+    g_assert_cmphex(qtest_readl(qts, heap + 4), ==, end);
+    g_assert_cmphex(SMEM_BASE + end + qtest_readl(qts, heap + 8), ==,
+                    info & ~0xfff);
+
+    /* Version 11 of the memory map, written by the boot loader */
+    g_assert_cmphex(qtest_readl(qts, SMEM_BASE + 0x40 + 7 * 4) >> 16, ==, 11);
+    qtest_quit(qts);
+}
+
+/* Without a kernel there was no boot loader. */
+static void test_no_shared_memory(void)
+{
+    g_assert_cmphex(readl(SMEM_INFO_REG), ==, 0);
+    g_assert_cmphex(readl(SMEM_BASE + 0xc0), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -89,6 +179,8 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/unmodeled", test_unmodeled);
     qtest_add_func("/mdm9607/unmodeled-narrow", test_unmodeled_narrow);
     qtest_add_func("/mdm9607/info-registers", test_info_registers);
+    qtest_add_func("/mdm9607/shared-memory", test_shared_memory);
+    qtest_add_func("/mdm9607/no-shared-memory", test_no_shared_memory);
     qtest_start("-machine mdm9607-modem");
     ret = g_test_run();
     qtest_end();

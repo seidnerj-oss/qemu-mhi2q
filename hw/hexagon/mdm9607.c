@@ -152,6 +152,87 @@ static const MemoryRegionOps stub_ops = {
     .impl.max_access_size = 4,
 };
 
+/*
+ * Shared memory (SMEM) as the boot loader leaves it for the processors: a
+ * header in the first pages and an information record in the last page, whose
+ * address is in a pair of TCSR registers.  See the "qcom,smem" driver of Linux
+ * for the structures.
+ */
+#define SMEM_BASE               0x87d00000
+#define SMEM_SIZE               0x00100000
+#define SMEM_INFO_PAGE_SIZE     0x1000
+#define SMEM_INFO_ADDR          (SMEM_BASE + SMEM_SIZE - \
+                                 SMEM_INFO_PAGE_SIZE + 0x20)
+#define SMEM_INFO_MAGIC         0x49494953 /* "SIII" */
+#define SMEM_INFO_REG           0x0193d000
+#define SMEM_VERSION_SBL        7
+#define SMEM_GLOBAL_HEAP_V11    (11 << 16)
+
+typedef struct QEMU_PACKED SmemTocEntry {
+    uint32_t allocated;
+    uint32_t offset;
+    uint32_t size;
+    uint32_t aux_base;
+} SmemTocEntry;
+
+typedef struct QEMU_PACKED SmemHeader {
+    uint32_t proc_comm[16];
+    uint32_t version[32];
+    uint32_t initialized;
+    uint32_t free_offset;
+    uint32_t available;
+    uint32_t reserved;
+    SmemTocEntry toc[512];
+} SmemHeader;
+
+/* The items that exist from the start; the guest allocates the others. */
+static const struct {
+    uint16_t item;
+    uint16_t offset;
+    uint16_t size;
+} smem_fixed_items[] = {
+    { 0, offsetof(SmemHeader, proc_comm), sizeof_field(SmemHeader, proc_comm) },
+    { 1, offsetof(SmemHeader, initialized), 16 },
+    { 2, offsetof(SmemHeader, toc), sizeof_field(SmemHeader, toc) },
+    { 3, offsetof(SmemHeader, version), sizeof_field(SmemHeader, version) },
+    { 4, 0x20d0, 0x08 },
+    { 5, 0x20d8, 0x04 },
+    { 6, 0x20dc, 0xc8 },
+    { 7, 0x21a4, 0x20 },
+    { 8, 0x21c4, 0x04 },
+};
+#define SMEM_HEAP_START         0x21c8
+
+static void mdm9607_init_smem(Mdm9607MachineState *mms)
+{
+    g_autofree SmemHeader *h = g_new0(SmemHeader, 1);
+    uint32_t info[4] = {
+        cpu_to_le32(SMEM_INFO_MAGIC),
+        cpu_to_le32(SMEM_SIZE),
+        cpu_to_le32(SMEM_BASE),
+    };
+
+    QEMU_BUILD_BUG_ON(sizeof(SmemHeader) != 0x20d0);
+
+    h->version[SMEM_VERSION_SBL] = cpu_to_le32(SMEM_GLOBAL_HEAP_V11);
+    h->initialized = cpu_to_le32(1);
+    h->free_offset = cpu_to_le32(SMEM_HEAP_START);
+    h->available = cpu_to_le32(SMEM_SIZE - SMEM_INFO_PAGE_SIZE -
+                               SMEM_HEAP_START);
+    for (int i = 0; i < ARRAY_SIZE(smem_fixed_items); i++) {
+        SmemTocEntry *e = &h->toc[smem_fixed_items[i].item];
+
+        e->allocated = cpu_to_le32(1);
+        e->offset = cpu_to_le32(smem_fixed_items[i].offset);
+        e->size = cpu_to_le32(smem_fixed_items[i].size);
+    }
+
+    rom_add_blob_fixed("mdm9607.smem", h, sizeof(*h), SMEM_BASE);
+    rom_add_blob_fixed("mdm9607.smem-info", info, sizeof(info),
+                       SMEM_INFO_ADDR);
+    stub_word(mms, SMEM_INFO_REG)->val = SMEM_INFO_ADDR;
+}
+
 static void mdm9607_cpu_reset(void *opaque)
 {
     cpu_reset(CPU(opaque));
@@ -208,6 +289,9 @@ static void mdm9607_init(MachineState *ms)
                                  mdm9607_load_image(ms));
         }
         hex_subsys_add_cpu(hms, DEVICE(cpus[i]));
+    }
+    if (ms->kernel_filename) {
+        mdm9607_init_smem(mms);
     }
     hex_subsys_realize_cluster(hms);
     for (int i = 0; i < MDM9607_THREADS; i++) {
