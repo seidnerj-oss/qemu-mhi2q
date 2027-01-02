@@ -84,6 +84,11 @@ so does the other. Each machine has its own clock counters, which begin when the
 machine starts, so they differ by the time between the two starts. Linked
 machines cannot be migrated.
 
+The modem firmware can depend on services that programs in Linux offer over the
+IPC router. If a task of the modem waits for a service that nobody offers, the
+modem's own watchdog ends the run after about 20 seconds, and Linux then
+restarts. That is the guests' behavior, not a fault of the link.
+
 These values are assumptions, because no public document gives them:
 
 - the version of the CPU's power controller, 3.0, and the size of its sequence
