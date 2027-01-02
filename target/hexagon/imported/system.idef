@@ -195,6 +195,9 @@ Q6INSN(Y6_diag1,"diag1(Rss32,Rtt32)",ATTRIBS(),"Send values of two register to D
 })
 
 
+Q6INSN(Y5_coprwrite,"cop0=Rs32",ATTRIBS(),"Write a register of the modem's coprocessor (v5x)",{
+})
+
 Q6INSN(Y4_trace,"trace(Rs32)",ATTRIBS(A_NOTE_AXOK,A_RESTRICT_PACKET_AXOK),"Send value to ETM trace",{
     fDO_TRACE(RsV);
 })

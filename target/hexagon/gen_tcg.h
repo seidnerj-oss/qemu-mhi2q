@@ -1229,6 +1229,20 @@
     } while (0)
 
 #define fGEN_TCG_Y2_break(SHORTCODE) gen_reset_cfi(ctx)
+
+/*
+ * A write to a register of the coprocessor of a modem core (v5x only)
+ *     The coprocessor is not modeled, so the value is dropped.  That the
+ *     instruction is such a write is an assumption: no public document has it.
+ *     Modem firmware runs it in user mode.
+ */
+#define fGEN_TCG_Y5_coprwrite(SHORTCODE) \
+    do { \
+        RsV = RsV; \
+        qemu_log_mask(LOG_UNIMP, "coprocessor register write at 0x%x\n", \
+                      (uint32_t)ctx->base.pc_next); \
+    } while (0)
+
 #define fGEN_TCG_J2_unpause(SHORTCODE)
 
 #ifdef CONFIG_USER_ONLY

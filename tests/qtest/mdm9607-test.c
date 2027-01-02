@@ -264,6 +264,34 @@ static char *create_kernel(const uint32_t *code, size_t words)
     return path;
 }
 
+/* A guest in user mode goes on after a write to a coprocessor's register. */
+static void test_coprocessor_write(void)
+{
+    static const uint32_t code[] = {
+        0x00004400, 0x7800c002,     /* r2 = ##0x10000 */
+        0x6702c006,                 /* ssr = r2 */
+        0x57c0c002,                 /* isync */
+        0x01235159, 0x7800c701,     /* r1 = ##0x12345678 */
+        0x6261c000,                 /* the coprocessor's register = r1 */
+        0x08804040, 0x7800c000,     /* r0 = ##0x88001000 */
+        0xa180c100,                 /* memw(r0) = r1 */
+        0x5800c000,                 /* jump to itself */
+    };
+    g_autofree char *kernel = create_kernel(code, ARRAY_SIZE(code));
+    g_autofree char *args = g_strdup_printf("-machine mdm9607-modem "
+                                            "-accel tcg -kernel %s", kernel);
+    QTestState *qts = qtest_init(args);
+    uint32_t val = 0;
+
+    unlink(kernel);
+    for (int i = 0; i < 1000 && val != 0x12345678; i++) {
+        g_usleep(10 * 1000);
+        val = qtest_readl(qts, 0x88001000);
+    }
+    g_assert_cmphex(val, ==, 0x12345678);
+    qtest_quit(qts);
+}
+
 /* With a kernel, shared memory looks like the boot loader has run. */
 static void test_shared_memory(void)
 {
@@ -1331,6 +1359,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mdm9607/power-switch", test_power_switch);
     qtest_add_func("/mdm9607/gnss-clock", test_gnss_clock);
     qtest_add_func("/mdm9607/coprocessor-power", test_coprocessor_power);
+    qtest_add_func("/mdm9607/coprocessor-write", test_coprocessor_write);
     qtest_add_func("/mdm9607/radio-processor", test_radio_processor);
     qtest_add_func("/mdm9607/power-sequencer", test_power_sequencer);
     qtest_add_func("/mdm9607/info-registers", test_info_registers);
