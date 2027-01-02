@@ -41,6 +41,8 @@
 #define MODEM_EE        2
 #define GPIO            0xc0
 #define VADC_MODEM      0x32
+#define RTC             0x60
+#define RTC_ALARM       0x61
 
 static unsigned find_channel(unsigned slave, unsigned periph)
 {
@@ -244,6 +246,72 @@ static void test_interrupts(void)
     g_assert_false(pmic_line());
 }
 
+static void rtc_step(unsigned seconds)
+{
+    clock_step(seconds * 1000000000LL);
+}
+
+static void test_rtc(void)
+{
+    unsigned rtc = find_channel(0, RTC);
+    unsigned alarm = find_channel(0, RTC_ALARM);
+    uint32_t intr = INTR + alarm * 0x1000;
+    uint32_t start;
+
+    qtest_system_reset(global_qtest);
+    g_assert_cmphex(reg_read(rtc, 5, 1), ==, 1);
+    g_assert_cmphex(reg_read(alarm, 5, 1), ==, 3);
+
+    /* It runs from the start, and a reset does not stop it. */
+    start = reg_read(rtc, 0x48, 4);
+    rtc_step(300);
+    g_assert_cmpuint(reg_read(rtc, 0x48, 4), ==, start + 300);
+    qtest_system_reset(global_qtest);
+    g_assert_cmpuint(reg_read(rtc, 0x48, 4), ==, start + 300);
+
+    /* The guest can set it, and stop it. */
+    for (unsigned i = 0; i < 4; i++) {
+        reg_write(rtc, 0x40 + i, 0x12345678 >> i * 8);
+    }
+    g_assert_cmphex(reg_read(rtc, 0x48, 4), ==, 0x12345678);
+    reg_write(rtc, 0x48, 0);
+    g_assert_cmphex(reg_read(rtc, 0x48, 4), ==, 0x12345678);
+    reg_write(rtc, 0x46, 0);
+    rtc_step(5);
+    g_assert_cmphex(reg_read(rtc, 0x48, 4), ==, 0x12345678);
+    reg_write(rtc, 0x46, 0x80);
+    rtc_step(5);
+    g_assert_cmphex(reg_read(rtc, 0x48, 4), ==, 0x1234567d);
+
+    /* The alarm goes off at its time, if it is on. */
+    writel(intr, 1);
+    reg_write(alarm, 0x15, 2);
+    for (unsigned i = 0; i < 4; i++) {
+        reg_write(alarm, 0x40 + i, 0x12345687 >> i * 8);
+    }
+    rtc_step(20);
+    g_assert_cmphex(readl(intr + 4), ==, 0);
+    reg_write(alarm, 0x40, 0x9b);
+    reg_write(alarm, 0x46, 0x80);
+    rtc_step(9);
+    g_assert_cmphex(readl(intr + 4), ==, 0);
+    rtc_step(1);
+    g_assert_cmphex(readl(intr + 4), ==, 2);
+    g_assert_cmphex(reg_read(alarm, 0x10, 1), ==, 2);
+    g_assert_true(pmic_line());
+
+    /* After that, its time is over. */
+    reg_write(alarm, 0x48, 1);
+    reg_write(alarm, 0x14, 2);
+    writel(intr + 8, 2);
+    g_assert_cmphex(reg_read(alarm, 0x10, 1), ==, 0);
+    g_assert_false(pmic_line());
+    rtc_step(5);
+    reg_write(alarm, 0x46, 0x80);
+    rtc_step(5);
+    g_assert_cmphex(readl(intr + 4), ==, 0);
+}
+
 /* The tree of peripheral numbers leads to the same channels as the table. */
 static void test_tree(void)
 {
@@ -285,6 +353,7 @@ int main(int argc, char **argv)
     qtest_add_func("/qcom-spmi-pmic-arb/errors", test_errors);
     qtest_add_func("/qcom-spmi-pmic-arb/vadc", test_vadc);
     qtest_add_func("/qcom-spmi-pmic-arb/interrupts", test_interrupts);
+    qtest_add_func("/qcom-spmi-pmic-arb/rtc", test_rtc);
     qtest_start("-machine mdm9607-modem");
     ret = g_test_run();
     qtest_end();

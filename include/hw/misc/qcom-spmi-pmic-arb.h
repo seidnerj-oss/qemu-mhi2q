@@ -8,6 +8,7 @@
 #define HW_MISC_QCOM_SPMI_PMIC_ARB_H
 
 #include "hw/core/sysbus.h"
+#include "qemu/timer.h"
 #include "qom/object.h"
 
 /*
@@ -55,6 +56,11 @@ struct QcomSpmiPmicArbState {
     uint32_t intr_enable[QCOM_SPMI_CHANNELS];
     uint8_t intr_status[QCOM_SPMI_CHANNELS];
     uint32_t tree[QCOM_SPMI_CHANNELS];
+
+    /* Real-time clock: when it was 0, and its value while it is stopped */
+    int64_t rtc_start_ns;
+    uint32_t rtc_stopped;
+    QEMUTimer rtc_timer;
 };
 
 #endif /* HW_MISC_QCOM_SPMI_PMIC_ARB_H */

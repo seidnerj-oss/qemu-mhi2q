@@ -44,8 +44,9 @@ The modem DSP machine (``mdm9607-modem``)
 three hardware threads. Only the interrupt controller, the timer, the tightly
 coupled memory, the random number generator, the crypto engine, the NAND flash
 and the bus to the power management chip are modeled. That chip is a PM8019
-whose voltage converters measure fixed voltages; its other parts only store what
-is written to them. Every other device address returns the last value written to
+whose voltage converters measure fixed voltages and whose real-time clock counts
+the seconds since the machine started; its other parts only store what is
+written to them. Every other device address returns the last value written to
 it, except that PLLs report that they have locked, clock generators finish their
 updates and some clocks report whether they are on, and ``-d unimp`` lists the
 accesses. Pass the guest as an ELF image with ``-kernel``. With ``-kernel``, the
@@ -117,6 +118,7 @@ These are ordinary values that guests can see:
 
 - the inputs of the voltage converters: a battery of 3.7 V, and 25 degrees
   Celsius for the chip and all thermistors
+- the real-time clock starts at 0, as if it had never been set
 - the secret keys inside the crypto engine: all zeros
 - the modem owns all channels of the PMIC arbiter, because no other processor
   is modeled

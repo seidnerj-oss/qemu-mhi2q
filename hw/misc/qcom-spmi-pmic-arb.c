@@ -6,22 +6,25 @@
  * register of a channel runs a transaction of up to 8 bytes, which completes
  * at once here.  The PMIC has an identity and stores what is written to it;
  * its regulators and clocks do nothing.  Its two voltage converters measure
- * fixed voltages and raise an interrupt after each conversion.
+ * fixed voltages and raise an interrupt after each conversion.  Its real-time
+ * clock counts seconds from the start of the machine, and has one alarm.
  *
  * A peripheral has up to 8 interrupts.  The arbiter collects them for each
  * channel, and tells the execution environment that owns the channel.  Here
  * one environment, which the board selects, owns all of them.
  *
- * The register layouts are those of the "qcom,spmi-pmic-arb" and
- * "qcom,spmi-vadc" drivers of Linux.
+ * The register layouts are those of the "qcom,spmi-pmic-arb",
+ * "qcom,spmi-vadc" and "qcom,pm8941-rtc" drivers of Linux.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
+#include "qemu/bswap.h"
 #include "qemu/host-utils.h"
 #include "qemu/log.h"
+#include "qemu/timer.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
@@ -103,6 +106,8 @@ enum {
 #define PPID(slave, periph) ((slave) << 8 | (periph))
 #define PPID_VADC_FIRST     PPID(0, 0x31)
 #define PPID_VADC_LAST      PPID(0, 0x32)
+#define PPID_RTC            PPID(0, 0x60)
+#define PPID_RTC_ALARM      PPID(0, 0x61)
 
 /* Voltage converters */
 #define VADC_TYPE           8
@@ -121,6 +126,24 @@ enum {
 #define VADC_DATA1          0x61
 #define VADC_INT_EOC        BIT(0)
 
+/*
+ * Real-time clock: one peripheral for the counter and one for the alarm.  The
+ * type is an assumption; guests check only the subtypes.
+ */
+#define RTC_TYPE            0x07
+#define RTC_SUBTYPE         0x01
+#define RTC_ALARM_SUBTYPE   0x03
+#define RTC_WDATA0          0x40
+#define RTC_CTL             0x46
+#define RTC_CTL_EN          BIT(7)
+#define RTC_RDATA0          0x48
+#define RTC_ALARM0          0x40
+#define RTC_ALARM_CTL       0x46
+#define RTC_ALARM_EN        BIT(7)
+#define RTC_ALARM_CTL2      0x48
+#define RTC_ALARM_CLEAR     BIT(0)
+#define RTC_INT_ALARM       BIT(1)
+
 /* Results for 0 V and for the supply of the converter */
 #define VADC_CODE_MIN       0x6000
 #define VADC_CODE_MAX       0xa800
@@ -136,7 +159,7 @@ static const struct {
     { PPID_VADC_FIRST, PPID_VADC_LAST },/* voltage ADC, and that of the modem */
     { PPID(0, 0x34), PPID(0, 0x34) },   /* ADC thermal monitor */
     { PPID(0, 0x5b), PPID(0, 0x5d) },   /* clock dividers */
-    { PPID(0, 0x60), PPID(0, 0x61) },   /* real-time clock */
+    { PPID_RTC, PPID_RTC_ALARM },       /* real-time clock */
     { PPID(0, 0xa0), PPID(0, 0xa5) },   /* multi-purpose pins */
     { PPID(0, 0xc0), PPID(0, 0xc5) },   /* GPIOs */
     { PPID(1, 0x14), PPID(1, 0x1f) },   /* switching regulators */
@@ -268,6 +291,89 @@ static void vadc_convert(QcomSpmiPmicArbState *s, uint16_t ppid)
     periph_raise_irq(s, ppid, VADC_INT_EOC);
 }
 
+static uint32_t rtc_count(const QcomSpmiPmicArbState *s)
+{
+    if (!(s->pmic[PPID_RTC << 8 | RTC_CTL] & RTC_CTL_EN)) {
+        return s->rtc_stopped;
+    }
+    return (qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->rtc_start_ns) /
+           NANOSECONDS_PER_SECOND;
+}
+
+static void rtc_set_count(QcomSpmiPmicArbState *s, uint32_t count)
+{
+    s->rtc_stopped = count;
+    s->rtc_start_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) -
+                      count * (int64_t)NANOSECONDS_PER_SECOND;
+}
+
+/* The alarm goes off when the counter gets to its value, not after that. */
+static void rtc_update_alarm(QcomSpmiPmicArbState *s)
+{
+    const uint8_t *alarm = &s->pmic[PPID_RTC_ALARM << 8];
+    uint32_t count = ldl_le_p(&alarm[RTC_ALARM0]);
+
+    if ((s->pmic[PPID_RTC << 8 | RTC_CTL] & RTC_CTL_EN) &&
+        (alarm[RTC_ALARM_CTL] & RTC_ALARM_EN) && count >= rtc_count(s)) {
+        timer_mod(&s->rtc_timer, s->rtc_start_ns +
+                  count * (int64_t)NANOSECONDS_PER_SECOND);
+    } else {
+        timer_del(&s->rtc_timer);
+    }
+}
+
+static void rtc_alarm(void *opaque)
+{
+    QcomSpmiPmicArbState *s = opaque;
+
+    s->pmic[PPID_RTC_ALARM << 8 | PERIPH_INT_RT_STS] |= RTC_INT_ALARM;
+    periph_raise_irq(s, PPID_RTC_ALARM, RTC_INT_ALARM);
+}
+
+/* Returns whether the register has an effect here. */
+static bool rtc_write(QcomSpmiPmicArbState *s, uint16_t ppid, uint8_t addr,
+                      uint8_t val)
+{
+    uint8_t *periph = &s->pmic[ppid << 8];
+    uint32_t count = rtc_count(s);
+
+    if (ppid == PPID_RTC) {
+        switch (addr) {
+        case RTC_WDATA0 ... RTC_WDATA0 + 3:
+            periph[addr] = val;
+            count = deposit32(count, (addr - RTC_WDATA0) * 8, 8, val);
+            rtc_set_count(s, count);
+            break;
+        case RTC_CTL:
+            if ((periph[addr] ^ val) & RTC_CTL_EN) {
+                rtc_set_count(s, count);
+            }
+            periph[addr] = val;
+            break;
+        case RTC_RDATA0 ... RTC_RDATA0 + 3:
+            return true;
+        default:
+            return false;
+        }
+    } else {
+        switch (addr) {
+        case RTC_ALARM0 ... RTC_ALARM0 + 3:
+        case RTC_ALARM_CTL:
+            periph[addr] = val;
+            break;
+        case RTC_ALARM_CTL2:
+            if (val & RTC_ALARM_CLEAR) {
+                periph[PERIPH_INT_RT_STS] &= ~RTC_INT_ALARM;
+            }
+            return true;
+        default:
+            return false;
+        }
+    }
+    rtc_update_alarm(s);
+    return true;
+}
+
 static void periph_write(QcomSpmiPmicArbState *s, uint16_t ppid, uint8_t addr,
                          uint8_t val)
 {
@@ -311,6 +417,10 @@ static void periph_write(QcomSpmiPmicArbState *s, uint16_t ppid, uint8_t addr,
             return;
         }
     }
+    if ((ppid == PPID_RTC || ppid == PPID_RTC_ALARM) &&
+        rtc_write(s, ppid, addr, val)) {
+        return;
+    }
     periph[addr] = val;
 }
 
@@ -352,6 +462,9 @@ static uint32_t spmi_transaction(QcomSpmiPmicArbState *s, QcomSpmiChannel *c,
 
     if (!write) {
         memset(c->rdata, 0, sizeof(c->rdata));
+        if (ppid == PPID_RTC) {
+            stl_le_p(&periph[RTC_RDATA0], rtc_count(s));
+        }
     }
     for (unsigned i = 0; i < len; i++) {
         uint8_t addr = reg + i;
@@ -570,7 +683,17 @@ static void qcom_spmi_reset_hold(Object *obj, ResetType type)
         s->rw[i].status = STATUS_DONE;
         s->obs[i].status = STATUS_DONE;
     }
+    /* The real-time clock goes on, but without an alarm. */
+    if (!(s->pmic[PPID_RTC << 8 | RTC_CTL] & RTC_CTL_EN)) {
+        rtc_set_count(s, s->rtc_stopped);
+    }
     memset(s->pmic, 0, sizeof(s->pmic));
+    s->pmic[PPID_RTC << 8 | PERIPH_TYPE] = RTC_TYPE;
+    s->pmic[PPID_RTC << 8 | PERIPH_SUBTYPE] = RTC_SUBTYPE;
+    s->pmic[PPID_RTC << 8 | RTC_CTL] = RTC_CTL_EN;
+    s->pmic[PPID_RTC_ALARM << 8 | PERIPH_TYPE] = RTC_TYPE;
+    s->pmic[PPID_RTC_ALARM << 8 | PERIPH_SUBTYPE] = RTC_ALARM_SUBTYPE;
+    rtc_update_alarm(s);
     s->pmic[PMIC_REV4] = 1;
     s->pmic[PMIC_TYPE] = PMIC_TYPE_QCOM;
     s->pmic[PMIC_SUBTYPE] = PMIC_SUBTYPE_PM8019;
@@ -597,6 +720,7 @@ static void qcom_spmi_init(Object *obj)
         channels++;
     }
     build_tree(s, &words, 0, channels - 1);
+    timer_init_ns(&s->rtc_timer, QEMU_CLOCK_VIRTUAL, rtc_alarm, s);
 
     memory_region_init_io(&s->core, obj, &core_ops, s,
                           "qcom-spmi.core", CORE_SIZE);
@@ -614,6 +738,11 @@ static void qcom_spmi_init(Object *obj)
     sysbus_init_mmio(sbd, &s->intr);
     sysbus_init_mmio(sbd, &s->cnfg);
     sysbus_init_irq(sbd, &s->irq);
+}
+
+static void qcom_spmi_finalize(Object *obj)
+{
+    timer_del(&QCOM_SPMI_PMIC_ARB(obj)->rtc_timer);
 }
 
 static const Property qcom_spmi_properties[] = {
@@ -648,6 +777,9 @@ static const VMStateDescription vmstate_qcom_spmi = {
                              QCOM_SPMI_CHANNELS),
         VMSTATE_UINT8_ARRAY(intr_status, QcomSpmiPmicArbState,
                             QCOM_SPMI_CHANNELS),
+        VMSTATE_INT64(rtc_start_ns, QcomSpmiPmicArbState),
+        VMSTATE_UINT32(rtc_stopped, QcomSpmiPmicArbState),
+        VMSTATE_TIMER(rtc_timer, QcomSpmiPmicArbState),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -669,6 +801,7 @@ static const TypeInfo qcom_spmi_types[] = {
         .parent = TYPE_SYS_BUS_DEVICE,
         .instance_size = sizeof(QcomSpmiPmicArbState),
         .instance_init = qcom_spmi_init,
+        .instance_finalize = qcom_spmi_finalize,
         .class_init = qcom_spmi_class_init,
     },
 };
